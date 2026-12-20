@@ -87,22 +87,47 @@ export function AdminView({
   const [draftMinVer, setDraftMinVer] = useState(config.minVersionCode);
   const [draftUrl, setDraftUrl] = useState(config.downloadUrl);
 
+  const formatActionError = (err: unknown): string => {
+    if (err instanceof Error) {
+      const raw = err.message || '';
+      try {
+        const parsed = JSON.parse(raw) as { error?: string; path?: string; operationType?: string };
+        if (parsed && parsed.error) {
+          const where = parsed.path ? ` (${parsed.path})` : '';
+          return `Firestore geweigerd${where}: ${parsed.error}`;
+        }
+      } catch {
+        // Plain validation/network error message
+      }
+      if (raw.trim()) return raw;
+    }
+    return 'Actie geweigerd door Firestore of netwerkfout.';
+  };
+
+  const generateInviteCode = (): string => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const chunk = () =>
+      Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+    return `PULSE-${chunk()}-${chunk()}`;
+  };
+
   const runAction = async (fn: () => Promise<void>, okText: string) => {
     setStatusMsg(null);
     try {
       await fn();
       setStatusMsg({ type: 'ok', text: okText });
       window.setTimeout(() => setStatusMsg(null), 2500);
-    } catch {
-      setStatusMsg({ type: 'err', text: 'Actie geweigerd door Firestore of netwerkfout.' });
+    } catch (err) {
+      setStatusMsg({ type: 'err', text: formatActionError(err) });
     }
   };
 
   const handleAddInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = (newCode.trim() || `PULSE-${Math.random().toString(36).slice(2, 6)}`).toUpperCase();
+    const cleaned = newCode.trim().toUpperCase().replace(/\s+/g, '-');
+    const code = cleaned || generateInviteCode();
     await runAction(async () => {
-      await onCreateInvite(code, newNote.trim() || 'Nieuwe uitnodigingscode', Math.max(1, Number(newMaxUses) || 10));
+      await onCreateInvite(code, newNote.trim(), Math.max(1, Math.min(500, Math.trunc(Number(newMaxUses) || 10))));
       setNewCode('');
       setNewNote('');
     }, `Code ${code} opgeslagen in Firestore.`);
@@ -254,7 +279,9 @@ export function AdminView({
                   <div className="min-w-0">
                     <p className="text-sm font-bold font-mono-data p112-text">{inv.code}</p>
                     <p className="text-xs p112-text-muted truncate">
-                      {inv.note} · {inv.usedCount}/{inv.maxUses} gebruikt · {inv.active ? 'Actief' : 'Gepauzeerd'}
+                      {[inv.note.trim(), `${inv.usedCount}/${inv.maxUses} gebruikt`, inv.active ? 'Actief' : 'Gepauzeerd']
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

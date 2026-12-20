@@ -411,25 +411,27 @@ export async function upsertBetaInviteFs(
   uid: string,
   extraAdmins: string[]
 ): Promise<void> {
-  const code = invite.code.trim().toUpperCase();
+  const code = invite.code.trim().toUpperCase().replace(/\s+/g, '-');
+  if (!/^[A-Z0-9][A-Z0-9\-_]{3,31}$/.test(code)) {
+    throw new Error('Code mag alleen hoofdletters, cijfers en streepjes bevatten (4–32 tekens).');
+  }
   const path = `beta_invites/${code}`;
+  const payload: Record<string, unknown> = {
+    code,
+    note: invite.note.trim(),
+    maxUses: Math.max(1, Math.min(500, Math.trunc(Number(invite.maxUses) || 1))),
+    usedCount: Math.max(0, Math.trunc(Number(invite.usedCount) || 0)),
+    active: Boolean(invite.active),
+    createdByUid: invite.createdByUid || uid,
+    adminEmails: buildAdminEmails(extraAdmins),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof invite.expiresAtMillis === 'number' && Number.isFinite(invite.expiresAtMillis)) {
+    payload.expiresAtMillis = Math.trunc(invite.expiresAtMillis);
+  }
   try {
-    await setDoc(
-      doc(db, 'beta_invites', code),
-      {
-        code,
-        note: invite.note.trim(),
-        maxUses: Math.max(1, Number(invite.maxUses) || 1),
-        usedCount: Math.max(0, Number(invite.usedCount) || 0),
-        active: Boolean(invite.active),
-        expiresAtMillis: invite.expiresAtMillis ?? null,
-        createdByUid: invite.createdByUid || uid,
-        adminEmails: buildAdminEmails(extraAdmins),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    await setDoc(doc(db, 'beta_invites', code), payload);
   } catch (err) {
     throw handleFirestoreError(err, OperationType.WRITE, path);
   }
