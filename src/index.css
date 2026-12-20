@@ -1,0 +1,171 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --p112-bg: #F5F5F2;
+  --p112-surface: #FFFFFF;
+  --p112-surface-variant: #EBEBE6;
+  --p112-text: #181A1F;
+  --p112-text-muted: #5A606A;
+  --p112-primary: #262B31;
+  --p112-primary-text: #F5F5F2;
+  --p112-outline: #D0D2CD;
+
+  --p112-prio1: #C81E1E;
+  --p112-brandweer: #C2410C;
+  --p112-ambulance: #A16207;
+  --p112-politie: #1D4ED8;
+  --p112-traumaheli: #0F766E;
+  --p112-knrm: #0369A1;
+  --p112-live: #059669;
+  --p112-nav-bg: rgba(255, 255, 255, 0.92);
+  --p112-shadow: 0 8px 28px rgba(24, 26, 31, 0.12);
+}
+
+.dark {
+  --p112-bg: #111317;
+  --p112-surface: #191C21;
+  --p112-surface-variant: #23272E;
+  --p112-text: #F1F2F4;
+  --p112-text-muted: #9AA2AE;
+  --p112-primary: #D8DCE2;
+  --p112-primary-text: #111317;
+  --p112-outline: #343944;
+
+  --p112-prio1: #F87171;
+  --p112-brandweer: #FB923C;
+  --p112-ambulance: #FACC15;
+  --p112-politie: #93C5FD;
+  --p112-traumaheli: #5EEAD4;
+  --p112-knrm: #7DD3FC;
+  --p112-live: #34D399;
+  --p112-nav-bg: rgba(25, 28, 33, 0.92);
+  --p112-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--p112-bg);
+  color: var(--p112-text);
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dark body {
+  letter-spacing: 0.008em;
+}
+
+.font-mono-data {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* iPhone safe-area insets for viewport-fit=cover */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.bottom-safe-nav {
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+.pb-content-safe {
+  padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Paper & Slate / Matte Graphite surface utility classes */
+.p112-bg { background-color: var(--p112-bg); }
+.p112-surface { background-color: var(--p112-surface); }
+.p112-surface-variant { background-color: var(--p112-surface-variant); }
+.p112-text { color: var(--p112-text); }
+.p112-text-muted { color: var(--p112-text-muted); }
+.p112-primary-bg { background-color: var(--p112-primary); color: var(--p112-primary-text); }
+.p112-border { border-color: var(--p112-outline); }
+.p112-nav-glass {
+  background-color: var(--p112-nav-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--p112-shadow);
+  border: 1px solid var(--p112-outline);
+}
+
+/* Leaflet map refinements & dark mode tile toning */
+.leaflet-container {
+  font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
+  background-color: var(--p112-surface-variant);
+  z-index: 1;
+}
+
+.dark .p112-map-tiles .leaflet-tile-pane {
+  filter: invert(92%) hue-rotate(180deg) brightness(0.88) contrast(0.92) saturate(0.75);
+}
+
+.leaflet-control-attribution {
+  font-size: 9px !important;
+  background: rgba(255, 255, 255, 0.78) !important;
+  color: #3f4550 !important;
+}
+.dark .leaflet-control-attribution {
+  background: rgba(17, 19, 23, 0.82) !important;
+  color: #9aa2ae !important;
+}
+.dark .leaflet-control-attribution a {
+  color: #cbd5e1 !important;
+}
+
+/* Remove default popup chrome clutter */
+.leaflet-popup-content-wrapper {
+  background-color: var(--p112-surface);
+  color: var(--p112-text);
+  border: 1px solid var(--p112-outline);
+  border-radius: 14px;
+  box-shadow: var(--p112-shadow);
+}
+.leaflet-popup-tip {
+  background-color: var(--p112-surface);
+}
+.leaflet-control-zoom a {
+  background-color: var(--p112-surface) !important;
+  color: var(--p112-text) !important;
+  border-color: var(--p112-outline) !important;
+}
+
+/* Hide scrollbars cleanly for horizontal filter chips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtle settling animation */
+@keyframes p112SlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-p112-in {
+  animation: p112SlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-p112-in {
+    animation: none;
+  }
+}

@@ -1,0 +1,370 @@
+import { useMemo, useState } from 'react';
+import {
+  Bookmark,
+  BookmarkCheck,
+  Map as MapIcon,
+  Navigation,
+  RefreshCw,
+  Route as RouteIcon,
+  Search,
+  X,
+} from 'lucide-react';
+import { Discipline, FilterState, Incident } from '../types/pulse';
+import {
+  ALL_DISCIPLINES,
+  DISCIPLINE_META,
+  formatRelativeNl,
+  getDisciplineHex,
+  getPriorityHex,
+} from '../lib/theme';
+import { buildGoogleMapsUrl } from '../lib/geo';
+import { LiveMap } from './LiveMap';
+
+interface MonitorViewProps {
+  incidents: Incident[];
+  totalUnfilteredCount: number;
+  loading: boolean;
+  error: string | null;
+  lastUpdatedAt: number | null;
+  activeSources: string[];
+  filters: FilterState;
+  onUpdateFilters: (next: FilterState) => void;
+  favoriteIds: Set<string>;
+  onToggleFavorite: (incident: Incident) => void;
+  onOpenRitHud: (incident: Incident) => void;
+  onRefresh: () => void;
+  isDark: boolean;
+  announcementBanner?: string;
+}
+
+export function MonitorView({
+  incidents,
+  totalUnfilteredCount,
+  loading,
+  error,
+  lastUpdatedAt,
+  activeSources,
+  filters,
+  onUpdateFilters,
+  favoriteIds,
+  onToggleFavorite,
+  onOpenRitHud,
+  onRefresh,
+  isDark,
+  announcementBanner,
+}: MonitorViewProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<'feed' | 'map'>('feed');
+
+  const nowMillis = useMemo(() => Date.now(), [incidents, lastUpdatedAt]);
+
+  const toggleQuickDiscipline = (d: Discipline) => {
+    const exists = filters.disciplines.includes(d);
+    const next = exists
+      ? filters.disciplines.filter((x) => x !== d)
+      : [...filters.disciplines, d];
+    if (next.length === 0) return;
+    onUpdateFilters({ ...filters, disciplines: next });
+  };
+
+  return (
+    <div className="pb-content-safe">
+      {/* Compact Sticky App Header */}
+      <header className="sticky top-0 z-30 p112-surface border-b p112-border px-4 py-2.5 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/assets/aistudio/image_d635d1a0.png"
+            alt="Pulse 112 Monitor logo"
+            className="w-8 h-8 rounded-lg shrink-0 object-cover"
+          />
+          <h1 className="text-[15px] font-bold tracking-tight p112-text whitespace-nowrap truncate">
+            Pulse 112 Monitor
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className="text-[11px] font-semibold whitespace-nowrap font-mono-data"
+            style={{ color: error ? 'var(--p112-prio1)' : 'var(--p112-live)' }}
+          >
+            {error ? 'Offline' : 'Live'}
+          </span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            aria-label="Meldingen vernieuwen"
+            className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.95] transition-transform disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </header>
+
+      {/* Optional Announcement Banner from Admin Beheer */}
+      {announcementBanner && (
+        <div className="px-4 py-2.5 p112-surface-variant border-b p112-border text-xs font-medium p112-text">
+          {announcementBanner}
+        </div>
+      )}
+
+      {/* Search & Quick Controls */}
+      <div className="max-w-7xl mx-auto px-4 pt-3 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 p112-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+            <input
+              type="search"
+              value={filters.searchQuery}
+              onChange={(e) => onUpdateFilters({ ...filters, searchQuery: e.target.value })}
+              placeholder="Zoek op straat, plaats, melding of capcode…"
+              className="w-full h-11 pl-9 pr-9 rounded-xl p112-surface border p112-border text-sm p112-text placeholder:text-[var(--p112-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--p112-primary)]"
+            />
+            {filters.searchQuery && (
+              <button
+                type="button"
+                onClick={() => onUpdateFilters({ ...filters, searchQuery: '' })}
+                aria-label="Zoekopdracht wissen"
+                className="w-8 h-8 absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center justify-center p112-text-muted"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Mobile Feed / Map Toggle */}
+          <div className="lg:hidden flex items-center p-1 rounded-xl p112-surface-variant border p112-border shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileView('feed')}
+              className={`px-2.5 h-9 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                mobileView === 'feed' ? 'p112-primary-bg' : 'p112-text-muted'
+              }`}
+            >
+              Lijst
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileView('map')}
+              className={`px-2.5 h-9 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                mobileView === 'map' ? 'p112-primary-bg' : 'p112-text-muted'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              Kaart
+            </button>
+          </div>
+        </div>
+
+        {/* Discipline Interactive Filter Buttons */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {ALL_DISCIPLINES.map((d) => {
+            const active = filters.disciplines.includes(d);
+            const hex = getDisciplineHex(d, isDark);
+            return (
+              <button
+                key={d}
+                type="button"
+                onClick={() => toggleQuickDiscipline(d)}
+                aria-pressed={active}
+                className={`shrink-0 h-9 px-3 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap active:scale-[0.97] ${
+                  active
+                    ? 'p112-surface p112-text'
+                    : 'p112-surface-variant p112-text-muted opacity-65'
+                }`}
+                style={{ borderColor: active ? hex : 'var(--p112-outline)' }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: hex }} aria-hidden="true" />
+                  {DISCIPLINE_META[d].label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Quiet Metadata Line (Zero-pill) */}
+        <div className="flex items-center justify-between gap-2 text-[11px] p112-text-muted">
+          <div className="truncate">
+            <span className="font-mono-data">{incidents.length}</span>
+            {totalUnfilteredCount !== incidents.length ? ` van ${totalUnfilteredCount}` : ''} meldingen
+            {activeSources.length > 0 && ` · ${activeSources.join(', ')}`}
+          </div>
+          {lastUpdatedAt && (
+            <span className="font-mono-data shrink-0">
+              {new Date(lastUpdatedAt).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+          )}
+        </div>
+
+        {error && (
+          <div className="p112-surface border rounded-xl p-3 text-xs p112-text flex items-center justify-between gap-3" style={{ borderColor: 'var(--p112-prio1)' }}>
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="shrink-0 px-3 py-1.5 rounded-lg p112-primary-bg text-xs font-semibold whitespace-nowrap"
+            >
+              Opnieuw
+            </button>
+          </div>
+        )}
+
+        {/* Main Split Layout: Map + Live Feed */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Interactive Map Panel */}
+          <div
+            className={`lg:col-span-6 lg:sticky lg:top-[68px] ${
+              mobileView === 'map' ? 'block' : 'hidden lg:block'
+            }`}
+          >
+            <div className="p112-surface border p112-border rounded-2xl overflow-hidden h-[calc(100dvh-250px)] min-h-[340px] lg:h-[calc(100dvh-215px)] max-h-[760px] relative">
+              <LiveMap
+                incidents={incidents}
+                selectedIncidentId={selectedId}
+                onSelectIncident={(inc) => setSelectedId(inc.incidentId)}
+                isDark={isDark}
+                radiusKm={filters.radiusKm}
+                centerLat={filters.centerLat}
+                centerLon={filters.centerLon}
+              />
+            </div>
+          </div>
+
+          {/* Live Alert Feed */}
+          <div
+            className={`lg:col-span-6 space-y-2.5 ${
+              mobileView === 'feed' ? 'block' : 'hidden lg:block'
+            }`}
+          >
+            {loading && incidents.length === 0 ? (
+              <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
+                <p className="text-sm font-semibold p112-text">Live P2000-meldingen laden…</p>
+                <p className="text-xs p112-text-muted mt-1">Verbinding maken met Alarmeringen.nl & Sirenes.app</p>
+              </div>
+            ) : incidents.length === 0 ? (
+              <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
+                <p className="text-sm font-semibold p112-text">Geen meldingen binnen je filters</p>
+                <p className="text-xs p112-text-muted mt-1">Pas je zoekterm, regio of hulpdienstselectie aan.</p>
+              </div>
+            ) : (
+              incidents.map((inc) => {
+                const discColor = getDisciplineHex(inc.discipline, isDark);
+                const prioColor = getPriorityHex(inc.priority, isDark);
+                const discLabel = DISCIPLINE_META[inc.discipline]?.label || 'Overig';
+                const isSelected = selectedId === inc.incidentId;
+                const isFav = favoriteIds.has(inc.incidentId);
+                const isFresh = nowMillis - inc.incidentTimestampMillis < 25 * 60_000;
+
+                return (
+                  <article
+                    key={inc.incidentId}
+                    onClick={() => setSelectedId(inc.incidentId)}
+                    className={`p112-surface border rounded-2xl p-3.5 transition-all cursor-pointer ${
+                      isSelected ? 'ring-1' : ''
+                    }`}
+                    style={{
+                      borderColor: isSelected ? (inc.priority === 1 ? prioColor : discColor) : 'var(--p112-outline)',
+                    }}
+                  >
+                    {/* Quiet unboxed metadata row */}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <span
+                          className="font-bold whitespace-nowrap"
+                          style={{ color: inc.priority === 1 ? prioColor : discColor }}
+                        >
+                          {inc.priorityCode}
+                        </span>
+                        <span className="p112-text-muted" aria-hidden="true">·</span>
+                        <span className="font-semibold whitespace-nowrap" style={{ color: discColor }}>
+                          {discLabel}
+                        </span>
+                        <span className="p112-text-muted" aria-hidden="true">·</span>
+                        <span className="p112-text-muted truncate">
+                          {formatRelativeNl(inc.incidentTimestampMillis, nowMillis)}
+                        </span>
+                      </div>
+                      <span className="font-mono-data text-[11px] p112-text-muted shrink-0">
+                        {inc.timeDisplay}
+                      </span>
+                    </div>
+
+                    {/* Incident headline */}
+                    <h2 className="text-[14px] font-semibold p112-text leading-snug mt-1.5">
+                      {inc.readableSummary}
+                    </h2>
+
+                    {/* Street, city, region */}
+                    {(inc.street || inc.city || inc.region) && (
+                      <p className="text-xs p112-text-muted mt-1 leading-relaxed">
+                        {[inc.street, inc.city, inc.road, inc.region !== 'Nederland' ? inc.region : '']
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
+
+                    {/* Call signs & Capcodes */}
+                    {(inc.callSigns.length > 0 || inc.capcodes.length > 0) && (
+                      <div className="mt-2 text-[11px] font-mono-data p112-text-muted leading-relaxed break-words">
+                        {inc.callSigns.length > 0 && (
+                          <span className="p112-text mr-2">{inc.callSigns.join('  ')}</span>
+                        )}
+                        {inc.capcodes.length > 0 && (
+                          <span>{inc.capcodes.slice(0, 4).join(' · ')}{inc.capcodes.length > 4 ? ` +${inc.capcodes.length - 4}` : ''}</span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Action Row */}
+                    <div
+                      className="mt-3 pt-2.5 border-t p112-border flex items-center justify-between gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenRitHud(inc)}
+                          className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 active:scale-[0.97] transition-transform whitespace-nowrap ${
+                            isFresh
+                              ? 'p112-primary-bg'
+                              : 'p112-surface-variant p112-text'
+                          }`}
+                        >
+                          <RouteIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                          Rit-HUD
+                        </button>
+                        <a
+                          href={buildGoogleMapsUrl(inc)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                          Maps
+                        </a>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(inc)}
+                        aria-label={isFav ? 'Verwijder uit favorieten' : 'Bewaar als favoriet'}
+                        className="min-w-[40px] min-h-[38px] rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.95] transition-transform"
+                      >
+                        {isFav ? (
+                          <BookmarkCheck className="w-4 h-4" style={{ color: 'var(--p112-live)' }} />
+                        ) : (
+                          <Bookmark className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

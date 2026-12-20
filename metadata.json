@@ -1,0 +1,6 @@
+{
+  "name": "Pulse 112 Monitor",
+  "description": "Live P2000-monitor voor Nederlandse hulpdiensten met interactieve kaart, Rit-HUD, favorieten en filters als installeerbare iPhone web-app.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

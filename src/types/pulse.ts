@@ -1,0 +1,172 @@
+export type Discipline =
+  | 'BRANDWEER'
+  | 'AMBULANCE'
+  | 'POLITIE'
+  | 'TRAUMAHELI'
+  | 'KNRM'
+  | 'OVERIG';
+
+export type NavTab = 'monitor' | 'favorieten' | 'filters' | 'systeem' | 'beheer';
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type ChangelogCategory = 'NEW' | 'IMPROVED' | 'FIXED';
+
+export interface Incident {
+  incidentId: string;
+  title: string;
+  readableSummary: string;
+  rawMessage: string;
+  discipline: Discipline;
+  priority: number; // 1 = PRIO 1 / A1, 2 = PRIO 2 / A2, 3 = PRIO 3 / B1/B2, 0 = INFO
+  priorityCode: string;
+  street: string;
+  city: string;
+  region: string;
+  province: string;
+  road: string;
+  timeDisplay: string;
+  incidentTimestampMillis: number;
+  latitude?: number;
+  longitude?: number;
+  exactLocation: boolean;
+  capcodes: string[];
+  callSigns: string[];
+  sourceName: string;
+  sourceUrl: string;
+}
+
+export interface FavoriteItem {
+  userId: string;
+  incidentId: string;
+  title: string;
+  readableSummary: string;
+  rawMessage: string;
+  discipline: Discipline;
+  priority: number;
+  priorityCode: string;
+  street: string;
+  city: string;
+  region: string;
+  province: string;
+  road: string;
+  timeDisplay: string;
+  incidentTimestampMillis: number;
+  latitude?: number;
+  longitude?: number;
+  exactLocation: boolean;
+  capcodes: string[];
+  sourceName: string;
+  sourceUrl: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FilterState {
+  disciplines: Discipline[];
+  priorities: number[];
+  province: string;
+  region: string;
+  city: string;
+  capcodeQuery: string;
+  searchQuery: string;
+  radiusKm: number; // 0 = disabled
+  centerLat: number;
+  centerLon: number;
+  centerLabel: string;
+  feedSource: 'combined' | 'all' | 'sirenes' | 'brandweer' | 'ambulance' | 'politie' | 'knrm';
+}
+
+export interface StationInfo {
+  name: string;
+  lat: number;
+  lon: number;
+  city: string;
+  distKm: number;
+}
+
+export interface RouteEstimate {
+  station: StationInfo;
+  targetLat: number;
+  targetLon: number;
+  distanceMeters: number;
+  durationSeconds: number;
+  turnoutSeconds: number;
+  totalEtaSeconds: number;
+  coordinates: [number, number][];
+  calculatedAt: number;
+  approximate: boolean;
+}
+
+export interface ChangelogEntry {
+  id: string;
+  versionLabel: string;
+  dateLabel: string;
+  headline: string;
+  category: ChangelogCategory;
+  itemTitle: string;
+  description: string;
+  visibility: 'published' | 'draft';
+  createdByUid: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BetaInvite {
+  code: string;
+  note: string;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
+  expiresAtMillis: number | null;
+  createdByUid: string;
+  adminEmails: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BetaAccessRecord {
+  userId: string;
+  email: string;
+  displayName: string;
+  inviteCode: string;
+  status: 'approved' | 'pending' | 'revoked';
+  appVersionName: string;
+  appVersionCode: number;
+  deviceModel: string;
+  lastRegion: string;
+  adminEmails: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BetaFeedback {
+  id: string;
+  userId: string;
+  userEmail: string;
+  category: 'bug' | 'idee' | 'kaart' | 'overig';
+  message: string;
+  region: string;
+  appVersion: string;
+  status: 'nieuw' | 'in_behandeling' | 'opgelost';
+  adminEmails: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AppConfigGlobal {
+  betaGateRequired: boolean;
+  maintenanceMode: boolean;
+  announcementBanner: string;
+  minVersionCode: number;
+  downloadUrl: string;
+  updatedByUid: string;
+  updatedAt: number;
+}
+
+export interface AdminDirectoryEntry {
+  id: string; // sha256 lower email
+  email: string;
+  addedAt: number;
+}
