@@ -14,11 +14,13 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  AdminBroadcast,
   AdminDirectoryEntry,
   AppConfigGlobal,
   BetaAccessRecord,
   BetaFeedback,
   BetaInvite,
+  BroadcastPriority,
   ChangelogCategory,
   ChangelogEntry,
   Discipline,
@@ -266,7 +268,9 @@ export function subscribeFavorites(
             priority: typeof data.priority === 'number' ? data.priority : 0,
             priorityCode: String(data.priorityCode || 'INFO'),
             street: String(data.street || ''),
+            ...(data.postalCode ? { postalCode: String(data.postalCode) } : {}),
             city: String(data.city || ''),
+            ...(data.municipality ? { municipality: String(data.municipality) } : {}),
             region: String(data.region || ''),
             province: String(data.province || ''),
             road: String(data.road || ''),
@@ -305,7 +309,9 @@ export async function upsertFavoriteFs(userId: string, item: FavoriteItem): Prom
     priority: item.priority,
     priorityCode: item.priorityCode,
     street: item.street,
+    ...(item.postalCode ? { postalCode: item.postalCode } : {}),
     city: item.city,
+    ...(item.municipality ? { municipality: item.municipality } : {}),
     region: item.region,
     province: item.province,
     road: item.road,
@@ -553,50 +559,67 @@ export async function redeemInviteCodeFs(
     ? 'iPhone Safari PWA'
     : 'Web PWA';
 
-  await runTransaction(db, async (tx) => {
-    const inviteSnap = await tx.get(inviteRef);
-    if (!inviteSnap.exists()) {
-      throw new Error('Deze uitnodigingscode bestaat niet.');
-    }
-    const inv = inviteSnap.data();
-    if (!inv.active) {
-      throw new Error('Deze uitnodigingscode is gepauzeerd.');
-    }
-    const expires = typeof inv.expiresAtMillis === 'number' ? inv.expiresAtMillis : null;
-    if (expires && Date.now() > expires) {
-      throw new Error('Deze uitnodigingscode is verlopen.');
-    }
-    const usedCount = typeof inv.usedCount === 'number' ? inv.usedCount : 0;
-    const maxUses = typeof inv.maxUses === 'number' ? inv.maxUses : 1;
-    if (usedCount >= maxUses) {
-      throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
-    }
+  try {
+    await runTransaction(db, async (tx) => {
+      const inviteSnap = await tx.get(inviteRef);
+      if (!inviteSnap.exists()) {
+        throw new Error('Deze uitnodigingscode bestaat niet.');
+      }
+      const inv = inviteSnap.data();
+      if (!inv.active) {
+        throw new Error('Deze uitnodigingscode is gepauzeerd.');
+      }
+      const expires = typeof inv.expiresAtMillis === 'number' ? inv.expiresAtMillis : null;
+      if (expires && Date.now() > expires) {
+        throw new Error('Deze uitnodigingscode is verlopen.');
+      }
+      const usedCount = typeof inv.usedCount === 'number' ? inv.usedCount : 0;
+      const maxUses = typeof inv.maxUses === 'number' ? inv.maxUses : 1;
+      if (usedCount >= maxUses) {
+        throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
+      }
 
-    tx.update(inviteRef, {
-      usedCount: usedCount + 1,
-      updatedAt: serverTimestamp(),
-    });
-    tx.set(
-      accessRef,
-      {
-        userId: user.uid,
-        email: (user.email || '').toLowerCase(),
-        displayName: user.displayName || user.email || 'Tester',
-        inviteCode: code,
-        status: 'approved',
-        appVersionName: APP_VERSION_NAME,
-        appVersionCode: APP_VERSION_CODE,
-        deviceModel,
-        lastRegion: lastRegion || 'Nederland',
-        adminEmails: Array.isArray(inv.adminEmails) && inv.adminEmails.length > 0
-          ? inv.adminEmails
-          : [PRIMARY_ADMIN_EMAIL],
-        createdAt: serverTimestamp(),
+      tx.update(inviteRef, {
+        usedCount: usedCount + 1,
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  });
+      });
+      tx.set(
+        accessRef,
+        {
+          userId: user.uid,
+          email: (user.email || '').toLowerCase(),
+          displayName: user.displayName || user.email || 'Tester',
+          inviteCode: code,
+          status: 'approved',
+          appVersionName: APP_VERSION_NAME,
+          appVersionCode: APP_VERSION_CODE,
+          deviceModel,
+          lastRegion: lastRegion || 'Nederland',
+          adminEmails: Array.isArray(inv.adminEmails) && inv.adminEmails.length > 0
+            ? inv.adminEmails
+            : [PRIMARY_ADMIN_EMAIL],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    });
+  } catch (err) {
+    const fbCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (fbCode === 'permission-denied') {
+      throw new Error(
+        'Geen toestemming om deze code te verzilveren. Controleer of de code geldig is en neem contact op met een beheerder.'
+      );
+    }
+    if (fbCode === 'unavailable' || fbCode === 'deadline-exceeded') {
+      throw new Error('Verbinding met Firestore mislukt. Controleer je internet en probeer opnieuw.');
+    }
+    if (err instanceof Error) throw err;
+    throw new Error('Code controleren mislukt. Probeer het opnieuw.');
+  }
 }
 
 // ==========================================
@@ -677,6 +700,90 @@ export async function deleteBetaFeedbackFs(id: string): Promise<void> {
   const path = `beta_feedback/${id}`;
   try {
     await deleteDoc(doc(db, 'beta_feedback', id));
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// 8. admin_broadcasts/{broadcastId} (immutable: create & delete only)
+//    Mandatory where('visibility', '==', 'published') for security rules
+// ==========================================
+export function subscribeAdminBroadcasts(
+  onData: (items: AdminBroadcast[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'admin_broadcasts'),
+    where('visibility', '==', 'published'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AdminBroadcast[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const prRaw = String(d.priority || 'INFO').toUpperCase();
+          const priority: BroadcastPriority =
+            prRaw === 'URGENT' || prRaw === 'IMPORTANT' ? prRaw : 'INFO';
+          return {
+            id: docSnap.id,
+            title: String(d.title || ''),
+            message: String(d.message || ''),
+            priority,
+            visibility: 'published' as const,
+            createdByUid: String(d.createdByUid || ''),
+            createdByEmail: String(d.createdByEmail || '').toLowerCase(),
+            createdAt: toMillis(d.createdAt),
+            updatedAt: toMillis(d.updatedAt),
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(items);
+    },
+    (err) => onError?.(handleFirestoreError(err, OperationType.LIST, 'admin_broadcasts'))
+  );
+}
+
+export async function createAdminBroadcastFs(
+  input: { title: string; message: string; priority: BroadcastPriority },
+  user: { uid: string; email: string | null }
+): Promise<string> {
+  const title = input.title.trim();
+  const message = input.message.trim();
+  if (title.length < 2 || title.length > 100) {
+    throw new Error('Titel moet tussen 2 en 100 tekens zijn.');
+  }
+  if (message.length < 2 || message.length > 500) {
+    throw new Error('Bericht moet tussen 2 en 500 tekens zijn.');
+  }
+  const priority: BroadcastPriority =
+    input.priority === 'URGENT' || input.priority === 'IMPORTANT' ? input.priority : 'INFO';
+  const rand = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8) || 'msg';
+  const docId = `bc_${Date.now()}_${rand}`;
+  const path = `admin_broadcasts/${docId}`;
+  try {
+    await setDoc(doc(db, 'admin_broadcasts', docId), {
+      title,
+      message,
+      priority,
+      visibility: 'published',
+      createdByUid: user.uid,
+      createdByEmail: (user.email || '').trim().toLowerCase(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAdminBroadcastFs(id: string): Promise<void> {
+  const path = `admin_broadcasts/${id}`;
+  try {
+    await deleteDoc(doc(db, 'admin_broadcasts', id));
   } catch (err) {
     throw handleFirestoreError(err, OperationType.DELETE, path);
   }

@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Send, Trash2 } from 'lucide-react';
 import {
+  AdminBroadcast,
   AdminDirectoryEntry,
   AppConfigGlobal,
   BetaAccessRecord,
   BetaFeedback,
   BetaInvite,
+  BroadcastPriority,
   ChangelogCategory,
   ChangelogEntry,
 } from '../types/pulse';
@@ -22,6 +24,9 @@ interface AdminViewProps {
   changelog: ChangelogEntry[];
   onPublishChangelog: (entry: Omit<ChangelogEntry, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteChangelog: (id: string) => Promise<void>;
+  broadcasts: AdminBroadcast[];
+  onSendBroadcast: (input: { title: string; message: string; priority: BroadcastPriority }) => Promise<void>;
+  onDeleteBroadcast: (id: string) => Promise<void>;
   config: AppConfigGlobal;
   onSaveConfig: (next: AppConfigGlobal) => Promise<void>;
   admins: AdminDirectoryEntry[];
@@ -31,7 +36,7 @@ interface AdminViewProps {
   onDeleteFeedback: (id: string) => Promise<void>;
 }
 
-type AdminTab = 'codes' | 'testers' | 'updates' | 'beheer';
+type AdminTab = 'codes' | 'testers' | 'updates' | 'push' | 'beheer';
 
 export function AdminView({
   currentEmail,
@@ -44,6 +49,9 @@ export function AdminView({
   changelog,
   onPublishChangelog,
   onDeleteChangelog,
+  broadcasts,
+  onSendBroadcast,
+  onDeleteBroadcast,
   config,
   onSaveConfig,
   admins,
@@ -65,6 +73,11 @@ export function AdminView({
   const [clCategory, setClCategory] = useState<ChangelogCategory>('NEW');
   const [clTitle, setClTitle] = useState('');
   const [clDesc, setClDesc] = useState('');
+
+  // Push broadcast form (admin_broadcasts — immutable: create & delete only)
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcMessage, setBcMessage] = useState('');
+  const [bcPriority, setBcPriority] = useState<BroadcastPriority>('INFO');
 
   // Co-admin form
   const [coAdminEmail, setCoAdminEmail] = useState('');
@@ -129,6 +142,26 @@ export function AdminView({
     }, 'Co-beheerder toegevoegd.');
   };
 
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = bcTitle.trim();
+    const message = bcMessage.trim();
+    if (title.length < 2 || title.length > 100) {
+      setStatusMsg({ type: 'err', text: 'Titel moet tussen 2 en 100 tekens zijn.' });
+      return;
+    }
+    if (message.length < 2 || message.length > 500) {
+      setStatusMsg({ type: 'err', text: 'Bericht moet tussen 2 en 500 tekens zijn.' });
+      return;
+    }
+    await runAction(async () => {
+      await onSendBroadcast({ title, message, priority: bcPriority });
+      setBcTitle('');
+      setBcMessage('');
+      setBcPriority('INFO');
+    }, 'Pushmelding verstuurd via admin_broadcasts.');
+  };
+
   return (
     <div className="pb-content-safe">
       <header className="sticky top-0 z-30 p112-surface border-b p112-border px-4 py-3 flex items-center justify-between gap-2">
@@ -139,13 +172,14 @@ export function AdminView({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-3 space-y-4">
-        {/* 4 Tabs */}
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl p112-surface-variant border p112-border">
+        {/* 5 Tabs */}
+        <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl p112-surface-variant border p112-border">
           {(
             [
               { id: 'codes', label: 'Codes' },
               { id: 'testers', label: 'Testers' },
               { id: 'updates', label: 'Updates' },
+              { id: 'push', label: 'Push' },
               { id: 'beheer', label: 'Beheer' },
             ] as const
           ).map((t) => (
@@ -153,7 +187,7 @@ export function AdminView({
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all ${
+              className={`min-h-[40px] px-1 rounded-xl text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
                 tab === t.id ? 'p112-primary-bg' : 'p112-text-muted'
               }`}
             >
@@ -354,7 +388,137 @@ export function AdminView({
           </div>
         )}
 
-        {/* Tab 4: Beheer (app_config/global, admin_directory, beta_feedback) */}
+        {/* Tab 4: Push (admin_broadcasts — immutable: create & delete only) */}
+        {tab === 'push' && (
+          <div className="space-y-3">
+            <form onSubmit={handleSendBroadcast} className="p112-surface border p112-border rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold p112-text">Pushmelding versturen</h2>
+                <span className="text-[10px] font-mono-data p112-text-muted">admin_broadcasts</span>
+              </div>
+              <p className="text-[11px] p112-text-muted leading-relaxed">
+                Gebruikers met de app open krijgen direct een melding; overige gebruikers zien deze bij het eerstvolgende openen.
+              </p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'INFO', label: 'INFO' },
+                    { id: 'IMPORTANT', label: 'BELANGRIJK' },
+                    { id: 'URGENT', label: 'URGENT' },
+                  ] as const
+                ).map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => setBcPriority(pr.id)}
+                    aria-pressed={bcPriority === pr.id}
+                    className={`min-h-[38px] rounded-xl text-[11px] font-bold border transition-all ${
+                      bcPriority === pr.id
+                        ? 'p112-primary-bg border-transparent'
+                        : 'p112-surface-variant p112-text-muted p112-border'
+                    }`}
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={bcTitle}
+                  onChange={(e) => setBcTitle(e.target.value)}
+                  placeholder="Titel (2–100 tekens)"
+                  className="w-full h-10 px-3 rounded-xl p112-surface-variant border p112-border text-xs p112-text placeholder:text-[var(--p112-text-muted)]"
+                />
+                <p className="text-[10px] font-mono-data p112-text-muted text-right mt-0.5">
+                  {bcTitle.trim().length}/100
+                </p>
+              </div>
+              <div>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={2}
+                  maxLength={500}
+                  value={bcMessage}
+                  onChange={(e) => setBcMessage(e.target.value)}
+                  placeholder="Bericht aan alle ingelogde testers (2–500 tekens)…"
+                  className="w-full px-3 py-2 rounded-xl p112-surface-variant border p112-border text-xs p112-text placeholder:text-[var(--p112-text-muted)] resize-none"
+                />
+                <p className="text-[10px] font-mono-data p112-text-muted text-right mt-0.5">
+                  {bcMessage.trim().length}/500
+                </p>
+              </div>
+              <button
+                type="submit"
+                className="w-full min-h-[42px] rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                Verstuur melding
+              </button>
+            </form>
+
+            {broadcasts.length === 0 ? (
+              <p className="text-xs p112-text-muted text-center py-6">Nog geen verstuurde pushmeldingen.</p>
+            ) : (
+              broadcasts.map((bc) => {
+                const prioColor =
+                  bc.priority === 'URGENT'
+                    ? 'var(--p112-prio1)'
+                    : bc.priority === 'IMPORTANT'
+                      ? 'var(--p112-brandweer)'
+                      : 'var(--p112-politie)';
+                const prioLabel =
+                  bc.priority === 'URGENT'
+                    ? 'URGENT'
+                    : bc.priority === 'IMPORTANT'
+                      ? 'BELANGRIJK'
+                      : 'INFO';
+                return (
+                  <div
+                    key={bc.id}
+                    className="p112-surface border p112-border rounded-2xl p-3.5 flex items-start justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-mono-data p112-text-muted">
+                        <span className="font-bold" style={{ color: prioColor }}>{prioLabel}</span>
+                        {' · '}
+                        {bc.createdAt
+                          ? new Date(bc.createdAt).toLocaleString('nl-NL', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Zojuist'}
+                        {' · '}
+                        {bc.createdByEmail}
+                      </p>
+                      <p className="text-sm font-semibold p112-text mt-0.5 break-words">{bc.title}</p>
+                      <p className="text-xs p112-text-muted mt-0.5 whitespace-pre-wrap break-words">
+                        {bc.message}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => runAction(() => onDeleteBroadcast(bc.id), 'Melding verwijderd.')}
+                      aria-label="Verwijder pushmelding"
+                      className="shrink-0 w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center"
+                      style={{ color: 'var(--p112-prio1)' }}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Tab 5: Beheer (app_config/global, admin_directory, beta_feedback) */}
         {tab === 'beheer' && (
           <div className="space-y-4">
             <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">

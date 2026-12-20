@@ -43,6 +43,86 @@ export const NL_REGIONS = [
   'Zuid-Limburg',
 ];
 
+export interface AirSupportBase {
+  id: string;
+  name: string;
+  shortLabel: string;
+  location: string;
+  lat: number;
+  lon: number;
+  role: 'trauma' | 'medical' | 'police';
+}
+
+export const AIR_SUPPORT_BASES: AirSupportBase[] = [
+  { id: 'll1', name: 'Lifeliner 1', shortLabel: 'LL1', location: 'Amsterdam UMC', lat: 52.3340, lon: 4.8599, role: 'trauma' },
+  { id: 'll2', name: 'Lifeliner 2', shortLabel: 'LL2', location: 'Rotterdam', lat: 51.9569, lon: 4.4372, role: 'trauma' },
+  { id: 'll3', name: 'Lifeliner 3', shortLabel: 'LL3', location: 'Volkel', lat: 51.6564, lon: 5.7086, role: 'trauma' },
+  { id: 'll4', name: 'Lifeliner 4', shortLabel: 'LL4', location: 'Eelde', lat: 53.1197, lon: 6.5794, role: 'trauma' },
+  { id: 'medic01', name: 'Medic 01', shortLabel: 'M01', location: 'Leeuwarden', lat: 53.2286, lon: 5.7606, role: 'medical' },
+  { id: 'zulu', name: 'Politie Zulu', shortLabel: 'ZULU', location: 'Schiphol-Oost', lat: 52.3133, lon: 4.7916, role: 'police' },
+];
+
+const AIR_SUPPORT_REGEX =
+  /\b(mmt|lifeliner|life-liner|traumaheli|medic\s?01|zulu|zxp|ph-px[a-z]|politieheli|luchtvaartpolitie|luchtsteun)\b/i;
+
+export function isAirSupport(
+  item: Pick<Incident, 'discipline' | 'title' | 'readableSummary' | 'rawMessage'>
+): boolean {
+  if (item.discipline === 'TRAUMAHELI') return true;
+  const hay = `${item.title || ''} ${item.readableSummary || ''} ${item.rawMessage || ''}`;
+  return AIR_SUPPORT_REGEX.test(hay);
+}
+
+type AddressFields = Pick<
+  Incident,
+  'street' | 'city' | 'road' | 'region' | 'exactLocation' | 'latitude' | 'longitude'
+> & { postalCode?: string; municipality?: string };
+
+function isRealPlaceName(val: string | undefined): boolean {
+  if (!val) return false;
+  const lower = val.trim().toLowerCase();
+  return lower.length >= 2 && lower !== 'nederland' && lower !== 'onbekend' && lower !== 'unknown';
+}
+
+export function hasKnownAddress(item: AddressFields): boolean {
+  if (item.exactLocation && typeof item.latitude === 'number' && typeof item.longitude === 'number') {
+    return true;
+  }
+  if (item.street && item.street.trim().length >= 2) return true;
+  if (isRealPlaceName(item.city)) return true;
+  if (item.road && item.road.trim().length >= 2) return true;
+  return false;
+}
+
+export function displayAddress(item: AddressFields): string {
+  if (!hasKnownAddress(item)) return 'Adres onbekend';
+  const parts: string[] = [];
+  if (item.street?.trim()) parts.push(item.street.trim());
+  const pcCity = [item.postalCode?.trim(), isRealPlaceName(item.city) ? item.city.trim() : '']
+    .filter(Boolean)
+    .join(' ');
+  if (pcCity) parts.push(pcCity);
+  if (item.road?.trim()) parts.push(item.road.trim());
+  if (isRealPlaceName(item.municipality) && item.municipality?.toLowerCase() !== item.city?.toLowerCase()) {
+    parts.push(`gem. ${item.municipality!.trim()}`);
+  }
+  if (isRealPlaceName(item.region) && item.region?.toLowerCase() !== item.city?.toLowerCase()) {
+    parts.push(item.region.trim());
+  }
+  if (parts.length === 0 && item.exactLocation && item.latitude !== undefined && item.longitude !== undefined) {
+    return `${item.latitude.toFixed(4)}, ${item.longitude.toFixed(4)}`;
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Adres onbekend';
+}
+
+export function getSecondarySummary(title: string, readableSummary: string): string {
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleanSummary = readableSummary?.trim() || '';
+  if (!cleanSummary) return '';
+  if (norm(cleanSummary) === norm(title)) return '';
+  return cleanSummary;
+}
+
 // Dutch city centroids for instant map placement when RSS lacks exact GPS coordinates
 const CITY_COORDS: Record<string, [number, number]> = {
   amsterdam: [52.3676, 4.9041],
@@ -137,9 +217,11 @@ const CITY_COORDS: Record<string, [number, number]> = {
   tiel: [51.8869, 5.4292],
   terneuzen: [51.3358, 3.8276],
   kerkrade: [50.8658, 6.0622],
+  luttelgeest: [52.7475, 5.8442],
+  volkel: [51.6564, 5.7086],
+  eelde: [53.1197, 6.5794],
 };
 
-// Region fallback centers
 const REGION_COORDS: Record<string, [number, number]> = {
   Groningen: [53.2194, 6.5665],
   'Fryslân': [53.15, 5.75],
@@ -189,7 +271,8 @@ export function resolveApproxCoords(incident: Incident): [number, number] | null
     const [la, lo] = CITY_COORDS[cityKey];
     return [la + jLat, lo + jLon];
   }
-  const foundKey = Object.keys(CITY_COORDS).find((k) => cityKey.includes(k) || incident.readableSummary.toLowerCase().includes(k));
+  const hay = `${cityKey} ${incident.title.toLowerCase()} ${incident.readableSummary.toLowerCase()}`;
+  const foundKey = Object.keys(CITY_COORDS).find((k) => hay.includes(k));
   if (foundKey) {
     const [la, lo] = CITY_COORDS[foundKey];
     return [la + jLat, lo + jLon];
@@ -214,12 +297,17 @@ export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: numb
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export function buildGoogleMapsUrl(incident: Pick<Incident, 'latitude' | 'longitude' | 'exactLocation' | 'street' | 'city' | 'readableSummary'>): string {
+export function buildGoogleMapsUrl(
+  incident: AddressFields & { title?: string; readableSummary?: string }
+): string {
+  if (!hasKnownAddress(incident)) return '';
   if (incident.exactLocation && typeof incident.latitude === 'number' && typeof incident.longitude === 'number') {
     return `https://www.google.com/maps/search/?api=1&query=${incident.latitude},${incident.longitude}`;
   }
-  const query = [incident.street, incident.city, 'Nederland'].filter(Boolean).join(', ') || incident.readableSummary;
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  const query = [incident.street, incident.postalCode, isRealPlaceName(incident.city) ? incident.city : '', incident.road, 'Nederland']
+    .filter(Boolean)
+    .join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || incident.title || '')}`;
 }
 
 export async function sha256HexClient(text: string): Promise<string> {

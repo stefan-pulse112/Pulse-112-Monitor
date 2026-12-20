@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { LocateFixed, RotateCcw } from 'lucide-react';
 import { Discipline, FilterState } from '../types/pulse';
-import { ALL_DISCIPLINES, DISCIPLINE_META, getDisciplineHex } from '../lib/theme';
+import { MONITOR_DISCIPLINES, DISCIPLINE_META, getDisciplineHex } from '../lib/theme';
 import { NL_PROVINCES, NL_REGIONS } from '../lib/geo';
 import { DEFAULT_FILTERS } from '../lib/storage';
 
@@ -16,6 +16,7 @@ const FEED_OPTIONS: Array<{ id: FilterState['feedSource']; label: string }> = [
   { id: 'combined', label: 'Gecombineerd (Aanbevolen)' },
   { id: 'all', label: 'Alarmeringen.nl — Alle' },
   { id: 'sirenes', label: 'Sirenes.app — RSS' },
+  { id: 'p2000alarm', label: 'p2000alarm.nl — Monitor' },
   { id: 'brandweer', label: 'Alarmeringen.nl — Brandweer' },
   { id: 'ambulance', label: 'Alarmeringen.nl — Ambulance' },
   { id: 'politie', label: 'Alarmeringen.nl — Politie' },
@@ -112,7 +113,7 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
         <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">
           <h2 className="text-xs font-semibold p112-text">Hulpdiensten</h2>
           <div className="flex flex-wrap gap-2">
-            {ALL_DISCIPLINES.map((d) => {
+            {MONITOR_DISCIPLINES.map((d) => {
               const active = filters.disciplines.includes(d);
               const hex = getDisciplineHex(d, isDark);
               return (
@@ -132,6 +133,9 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
               );
             })}
           </div>
+          <p className="text-[11px] p112-text-muted leading-snug">
+            MMT, Lifeliner en Politie Zulu staan voortaan op het aparte tabblad <strong className="p112-text">Luchtsteun</strong> met live radar.
+          </p>
         </section>
 
         {/* Prioriteit */}

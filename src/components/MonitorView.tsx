@@ -3,21 +3,27 @@ import {
   Bookmark,
   BookmarkCheck,
   Map as MapIcon,
+  MapPin,
   Navigation,
   RefreshCw,
   Route as RouteIcon,
   Search,
   X,
 } from 'lucide-react';
-import { Discipline, FilterState, Incident } from '../types/pulse';
+import { Discipline, FilterState, Incident, SourceStatus } from '../types/pulse';
 import {
-  ALL_DISCIPLINES,
   DISCIPLINE_META,
+  MONITOR_DISCIPLINES,
   formatRelativeNl,
   getDisciplineHex,
   getPriorityHex,
 } from '../lib/theme';
-import { buildGoogleMapsUrl } from '../lib/geo';
+import {
+  buildGoogleMapsUrl,
+  displayAddress,
+  getSecondarySummary,
+  hasKnownAddress,
+} from '../lib/geo';
 import { LiveMap } from './LiveMap';
 
 interface MonitorViewProps {
@@ -27,6 +33,7 @@ interface MonitorViewProps {
   error: string | null;
   lastUpdatedAt: number | null;
   activeSources: string[];
+  sourceStatuses?: SourceStatus[];
   filters: FilterState;
   onUpdateFilters: (next: FilterState) => void;
   favoriteIds: Set<string>;
@@ -44,6 +51,7 @@ export function MonitorView({
   error,
   lastUpdatedAt,
   activeSources,
+  sourceStatuses = [],
   filters,
   onUpdateFilters,
   favoriteIds,
@@ -156,9 +164,9 @@ export function MonitorView({
           </div>
         </div>
 
-        {/* Discipline Interactive Filter Buttons */}
+        {/* Discipline Interactive Filter Buttons (MMT/Lifeliner/Zulu live on Luchtsteun) */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {ALL_DISCIPLINES.map((d) => {
+          {MONITOR_DISCIPLINES.map((d) => {
             const active = filters.disciplines.includes(d);
             const hex = getDisciplineHex(d, isDark);
             return (
@@ -196,6 +204,22 @@ export function MonitorView({
             </span>
           )}
         </div>
+
+        {/* Honest source offline status lines (e.g. JS-shell feeds like p2000alarm.nl) */}
+        {sourceStatuses.filter((s) => !s.ok && s.message).length > 0 && (
+          <div className="space-y-1">
+            {sourceStatuses
+              .filter((s) => !s.ok && s.message)
+              .map((s) => (
+                <div
+                  key={s.source}
+                  className="p112-surface-variant border p112-border rounded-xl px-3 py-1.5 text-[11px] p112-text-muted"
+                >
+                  <span className="font-semibold p112-text">{s.sourceName}:</span> {s.message}
+                </div>
+              ))}
+          </div>
+        )}
 
         {error && (
           <div className="p112-surface border rounded-xl p-3 text-xs p112-text flex items-center justify-between gap-3" style={{ borderColor: 'var(--p112-prio1)' }}>
@@ -240,7 +264,7 @@ export function MonitorView({
             {loading && incidents.length === 0 ? (
               <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
                 <p className="text-sm font-semibold p112-text">Live P2000-meldingen laden…</p>
-                <p className="text-xs p112-text-muted mt-1">Verbinding maken met Alarmeringen.nl & Sirenes.app</p>
+                <p className="text-xs p112-text-muted mt-1">Verbinding maken met Alarmeringen.nl, Sirenes.app & p2000alarm.nl</p>
               </div>
             ) : incidents.length === 0 ? (
               <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
@@ -255,6 +279,9 @@ export function MonitorView({
                 const isSelected = selectedId === inc.incidentId;
                 const isFav = favoriteIds.has(inc.incidentId);
                 const isFresh = nowMillis - inc.incidentTimestampMillis < 25 * 60_000;
+                const secondary = getSecondarySummary(inc.title, inc.readableSummary);
+                const knownAddr = hasKnownAddress(inc);
+                const mapsUrl = knownAddr ? buildGoogleMapsUrl(inc) : '';
 
                 return (
                   <article
@@ -290,19 +317,19 @@ export function MonitorView({
                       </span>
                     </div>
 
-                    {/* Incident headline */}
+                    {/* Original feed title as main headline */}
                     <h2 className="text-[14px] font-semibold p112-text leading-snug mt-1.5">
-                      {inc.readableSummary}
+                      {inc.title || inc.readableSummary}
                     </h2>
-
-                    {/* Street, city, region */}
-                    {(inc.street || inc.city || inc.region) && (
-                      <p className="text-xs p112-text-muted mt-1 leading-relaxed">
-                        {[inc.street, inc.city, inc.road, inc.region !== 'Nederland' ? inc.region : '']
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
+                    {secondary && (
+                      <p className="text-xs p112-text-muted mt-1 leading-snug">{secondary}</p>
                     )}
+
+                    {/* Address with MapPin icon */}
+                    <p className="text-xs p112-text-muted mt-1.5 leading-relaxed inline-flex items-start gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{displayAddress(inc)}</span>
+                    </p>
 
                     {/* Call signs & Capcodes */}
                     {(inc.callSigns.length > 0 || inc.capcodes.length > 0) && (
@@ -334,15 +361,26 @@ export function MonitorView({
                           <RouteIcon className="w-3.5 h-3.5" aria-hidden="true" />
                           Rit-HUD
                         </button>
-                        <a
-                          href={buildGoogleMapsUrl(inc)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                        >
-                          <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
-                          Maps
-                        </a>
+                        {knownAddr && mapsUrl ? (
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                            Open op Google Maps
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text-muted text-xs font-semibold inline-flex items-center gap-1.5 opacity-55 cursor-not-allowed whitespace-nowrap"
+                          >
+                            <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                            Adres onbekend (Google Maps uit)
+                          </button>
+                        )}
                       </div>
 
                       <button

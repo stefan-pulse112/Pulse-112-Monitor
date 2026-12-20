@@ -1,5 +1,6 @@
 import {
   AdminDirectoryEntry,
+  AirSupportPrefs,
   AppConfigGlobal,
   BetaAccessRecord,
   BetaFeedback,
@@ -26,10 +27,12 @@ const KEYS = {
   admins: 'p112_admins_v1',
   installBannerDismissed: 'p112_install_banner_dismissed',
   adminMode: 'p112_admin_mode',
+  airSupportPrefs: 'p112_air_support_prefs_v1',
+  lastSeenBroadcastId: 'p112_last_seen_broadcast_id',
 } as const;
 
 export const DEFAULT_FILTERS: FilterState = {
-  disciplines: ['BRANDWEER', 'AMBULANCE', 'POLITIE', 'TRAUMAHELI', 'KNRM'],
+  disciplines: ['BRANDWEER', 'AMBULANCE', 'POLITIE', 'KNRM'],
   priorities: [1, 2, 3, 0],
   province: '',
   region: '',
@@ -164,7 +167,14 @@ export const storage = {
 
   getFilters(): FilterState {
     const saved = readJson<Partial<FilterState>>(KEYS.filters, {});
-    return { ...DEFAULT_FILTERS, ...saved };
+    const merged: FilterState = { ...DEFAULT_FILTERS, ...saved };
+    // MMT / Lifeliner / Traumaheli live exclusively on the Luchtsteun tab
+    const cleanedDisciplines = Array.isArray(merged.disciplines)
+      ? merged.disciplines.filter((d) => d !== 'TRAUMAHELI')
+      : DEFAULT_FILTERS.disciplines;
+    merged.disciplines =
+      cleanedDisciplines.length > 0 ? cleanedDisciplines : DEFAULT_FILTERS.disciplines;
+    return merged;
   },
   saveFilters(filters: FilterState): void {
     writeJson(KEYS.filters, filters);
@@ -225,5 +235,30 @@ export const storage = {
   },
   setAdminMode(enabled: boolean): void {
     localStorage.setItem(KEYS.adminMode, enabled ? '1' : '0');
+  },
+
+  getAirSupportPrefs(): AirSupportPrefs {
+    return readJson<AirSupportPrefs>(KEYS.airSupportPrefs, {
+      departureAlerts: false,
+      proximityAlerts: false,
+    });
+  },
+  saveAirSupportPrefs(prefs: AirSupportPrefs): void {
+    writeJson(KEYS.airSupportPrefs, prefs);
+  },
+
+  getLastSeenBroadcastId(): string | null {
+    try {
+      return localStorage.getItem(KEYS.lastSeenBroadcastId);
+    } catch {
+      return null;
+    }
+  },
+  setLastSeenBroadcastId(id: string): void {
+    try {
+      localStorage.setItem(KEYS.lastSeenBroadcastId, id);
+    } catch {
+      // Storage unavailable
+    }
   },
 };

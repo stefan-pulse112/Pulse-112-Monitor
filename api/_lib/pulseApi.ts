@@ -63,13 +63,18 @@ export function handleMethodNotAllowed(req: ApiRequest, res: ApiResponse): boole
   return false;
 }
 
-// Strict allowlist of Dutch P2000 RSS feeds (prevents SSRF)
+// Strict allowlist of Dutch P2000 feeds (prevents SSRF)
 export const ALLOWED_FEEDS: Record<
   string,
-  { url: string; sourceName: string; defaultDiscipline?: string }
+  { url: string; sourceName: string; defaultDiscipline?: string; multiFormat?: boolean }
 > = {
   all: { url: 'https://alarmeringen.nl/feeds/all.rss', sourceName: 'Alarmeringen.nl' },
   sirenes: { url: 'https://sirenes.app/rss.xml', sourceName: 'Sirenes.app' },
+  p2000alarm: {
+    url: 'https://monitor.p2000alarm.nl/',
+    sourceName: 'p2000alarm.nl',
+    multiFormat: true,
+  },
   brandweer: {
     url: 'https://alarmeringen.nl/feeds/discipline/brandweer.rss',
     sourceName: 'Alarmeringen.nl',
@@ -92,13 +97,33 @@ export const ALLOWED_FEEDS: Record<
   },
 };
 
+const ADSB_URLS = [
+  'https://api.adsb.lol/v2/point/52.1326/5.2913/160',
+  'https://opendata.adsb.fi/api/v2/lat/52.1326/lon/5.2913/dist/160',
+];
+
+const NL_AIR_SUPPORT_HEX = new Set([
+  '4857b3', '484157', '48605b', '48605c', '485e49', '4844c2',
+  '484160', '484144', '48416f', '484150', '4853e2', '4853f6',
+  '484a91', '484a92', '484a93', '484a94', '484a95', '484a96',
+  '484a97', '484a98', '484a99',
+]);
+
+const NL_AIR_SUPPORT_REG_RE = /^(PH-TTR|PH-LLN|PH-UMC|PH-DOC|PH-MAA|PH-OOP|PH-HOW|PH-PX[A-Z])$/i;
+const NL_AIR_SUPPORT_CALLSIGN_RE = /(LIFEL|LL[1-4]\b|MEDIC|ZXP|ZULU|POLIC)/i;
+
+const AIR_SUPPORT_TEXT_RE =
+  /\b(mmt|lifeliner|life-liner|traumaheli|medic\s?01|zulu|zxp|ph-px[a-z]|politieheli|luchtvaartpolitie|luchtsteun)\b/i;
+
 type CacheEntry<T> = { data: T; expiresAt: number };
 const rssCache = new Map<string, CacheEntry<unknown>>();
 const geoCache = new Map<string, CacheEntry<unknown>>();
 const stationCache = new Map<string, CacheEntry<unknown>>();
 const routeCache = new Map<string, CacheEntry<unknown>>();
+let adsbCache: CacheEntry<unknown> | null = null;
 
 const RSS_TTL_MS = 18_000;
+const ADSB_TTL_MS = 12_000;
 const GEO_TTL_MS = 24 * 60 * 60 * 1000;
 const STATION_TTL_MS = 60 * 60 * 1000;
 const ROUTE_TTL_MS = 10 * 60 * 1000;
@@ -126,13 +151,16 @@ function stripHtml(raw: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function detectDiscipline(text: string, fallback?: string): string {
   const lower = text.toLowerCase();
-  if (/(traumaheli|lifeliner|mmt|mobiel medisch|heli)/.test(lower)) return 'TRAUMAHELI';
+  if (AIR_SUPPORT_TEXT_RE.test(text) || /(traumaheli|lifeliner|life-liner|mmt|mobiel medisch|heli\b)/.test(lower)) {
+    return 'TRAUMAHELI';
+  }
   if (/(knrm|kustwacht|reddingboot|reddingsbrigade)/.test(lower)) return 'KNRM';
   if (
     /(^|\s)(br|brandweer|ts\s?\d|hw\s?\d|rv\s?\d|al\s?\d|hv\s?\d|ovd-b|b-?\d{1,2}\s|p\s?\d\s+b[a-z]{2}-)/i.test(
@@ -194,6 +222,9 @@ function extractCallSigns(text: string): string[] {
     /\b\d{2}-\d{3}\b/g,
     /\b(?:TS|HV|AL|RV|HW|OVD-B|OVD-P|OVD-G|MMT|LFL|KST|RB)[\s-]?\d{1,4}\b/gi,
     /\b(?:Lifeliner|LIFELINER)\s?\d\b/gi,
+    /\b(?:Medic|MEDIC)\s?01\b/gi,
+    /\b(?:Zulu|ZULU)\s?\d{0,2}\b/gi,
+    /\bPH-PX[A-Z]\b/gi,
     /\b(?:Ambu|AMBU)\s?\d{2}-?\d{3}\b/gi,
   ];
   const found: string[] = [];
@@ -210,7 +241,7 @@ function extractCallSigns(text: string): string[] {
 }
 
 const KNOWN_REGIONS: Array<{ keywords: string[]; region: string; province: string }> = [
-  { keywords: ['groningen', 'delfzijl', 'veendam', 'hoogezand', 'winschoten', 'appeldam'], region: 'Groningen', province: 'Groningen' },
+  { keywords: ['groningen', 'delfzijl', 'veendam', 'hoogezand', 'winschoten', 'appingedam', 'eelde'], region: 'Groningen', province: 'Groningen' },
   { keywords: ['leeuwarden', 'sneek', 'heerenveen', 'drachten', 'harlingen', 'dokkum', 'ameland', 'terschelling'], region: 'Fryslân', province: 'Friesland' },
   { keywords: ['assen', 'emmen', 'hoogeveen', 'meppel', 'coevorden'], region: 'Drenthe', province: 'Drenthe' },
   { keywords: ['zwolle', 'deventer', 'kampen', 'hardenberg', 'steenwijk', 'raalte'], region: 'IJsselland', province: 'Overijssel' },
@@ -218,7 +249,7 @@ const KNOWN_REGIONS: Array<{ keywords: string[]; region: string; province: strin
   { keywords: ['apeldoorn', 'zutphen', 'harderwijk', 'ede', 'barneveld', 'wageningen', 'nunspeet'], region: 'Noord- en Oost-Gelderland', province: 'Gelderland' },
   { keywords: ['arnhem', 'doetinchem', 'zevenaar', 'winterswijk', 'rheden', 'duiven'], region: 'Gelderland-Midden', province: 'Gelderland' },
   { keywords: ['nijmegen', 'tiel', 'wijchen', 'culemborg', 'zaltbommel', 'bemmel', 'beuningen'], region: 'Gelderland-Zuid', province: 'Gelderland' },
-  { keywords: ['almere', 'lelystad', 'dronten', 'emmeloord', 'zeewolde', 'urk'], region: 'Flevoland', province: 'Flevoland' },
+  { keywords: ['almere', 'lelystad', 'dronten', 'emmeloord', 'zeewolde', 'urk', 'luttelgeest'], region: 'Flevoland', province: 'Flevoland' },
   { keywords: ['utrecht', 'amersfoort', 'nieuwegein', 'veenendaal', 'zeist', 'woerden', 'houten', 'ijsselstein', 'soest'], region: 'Utrecht', province: 'Utrecht' },
   { keywords: ['alkmaar', 'den helder', 'hoorn', 'heerhugowaard', 'texel', 'schagen', 'enkhuizen'], region: 'Noord-Holland Noord', province: 'Noord-Holland' },
   { keywords: ['haarlem', 'velsen', 'ijmuiden', 'beverwijk', 'heemskerk', 'zandvoort', 'hoofddorp', 'schiphol', 'haarlemmermeer'], region: 'Kennemerland', province: 'Noord-Holland' },
@@ -232,10 +263,43 @@ const KNOWN_REGIONS: Array<{ keywords: string[]; region: string; province: strin
   { keywords: ['middelburg', 'vlissingen', 'goes', 'terneuzen', 'breskens', 'zierikzee', 'domburg', 'renesse'], region: 'Zeeland', province: 'Zeeland' },
   { keywords: ['breda', 'roosendaal', 'bergen op zoom', 'oosterhout', 'etten-leur', 'moerdijk'], region: 'Midden- en West-Brabant', province: 'Noord-Brabant' },
   { keywords: ['tilburg', 's-hertogenbosch', 'den bosch', 'oss', 'waalwijk', 'uden', 'veghel', 'boxtel', 'vught'], region: 'Brabant-Noord', province: 'Noord-Brabant' },
-  { keywords: ['eindhoven', 'helmond', 'veldhoven', 'valkenswaard', 'geldrop', 'best', 'nuenen', 'deurne'], region: 'Brabant-Zuidoost', province: 'Noord-Brabant' },
+  { keywords: ['eindhoven', 'helmond', 'veldhoven', 'valkenswaard', 'geldrop', 'best', 'nuenen', 'deurne', 'volkel'], region: 'Brabant-Zuidoost', province: 'Noord-Brabant' },
   { keywords: ['venlo', 'roermond', 'weert', 'venray', 'tegelen', 'horst'], region: 'Limburg-Noord', province: 'Limburg' },
   { keywords: ['maastricht', 'heerlen', 'sittard', 'geleen', 'kerkrade', 'valkenburg', 'landgraaf', 'brunssum'], region: 'Zuid-Limburg', province: 'Limburg' },
 ];
+
+const INVALID_CITY_WORDS = new Set([
+  'nederland',
+  'onbekend',
+  'unknown',
+  'meldkamer',
+  'ambulance',
+  'brandweer',
+  'politie',
+  'traumaheli',
+  'lifeliner',
+  'bon',
+  'dia',
+  'vws',
+  'rit',
+  'prio',
+  'info',
+  'al',
+  'ts',
+  'hv',
+]);
+
+function normalizeCityCandidate(raw: string): string {
+  const cleaned = raw
+    .replace(/\b\d{4}\s?[A-Z]{2}\b/g, '')
+    .replace(/\b\d{5,7}\b/g, '')
+    .replace(/[.,:;()[\]]+/g, '')
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 32) return '';
+  if (INVALID_CITY_WORDS.has(cleaned.toLowerCase())) return '';
+  if (!/^[A-Za-zÀ-ÿ'’\-\s]+$/.test(cleaned)) return '';
+  return cleaned;
+}
 
 function inferRegionProvince(text: string): { region: string; province: string } {
   const lower = text.toLowerCase();
@@ -244,41 +308,80 @@ function inferRegionProvince(text: string): { region: string; province: string }
       return { region: entry.region, province: entry.province };
     }
   }
-  return { region: 'Nederland', province: 'Onbekend' };
+  return { region: '', province: 'Onbekend' };
 }
 
-function parseStreetAndCity(
+function parseAddressDetails(
   title: string,
   desc: string
-): { street: string; city: string; road: string; readableSummary: string } {
+): { street: string; postalCode: string; city: string; municipality: string; road: string; readableSummary: string } {
   const combined = `${title} ${desc}`;
+
+  // Road number (A1, A2 Re 14.2, N201, etc.)
   const roadMatch = combined.match(/\b([AN]\d{1,3}(?:\s?(?:Re|Li)\s?\d+[,.]?\d*)?)\b/);
   const road = roadMatch ? roadMatch[1].trim() : '';
 
+  // Dutch postcode regex
+  const pcMatch = combined.match(/\b(\d{4}\s?[A-Z]{2})\b/);
+  const postalCode = pcMatch ? pcMatch[1].replace(/\s+/, ' ').trim().toUpperCase() : '';
+
+  // Municipality / Gemeente label if explicitly present
+  let municipality = '';
+  const gemMatch = combined.match(/\b(?:gem(?:eente)?\.?)\s+([A-ZÀ-ÿ][A-Za-zÀ-ÿ'’\-\s]{1,26})/i);
+  if (gemMatch) {
+    municipality = normalizeCityCandidate(gemMatch[1]);
+  }
+
+  // Street name + optional house number
   let street = '';
   let city = '';
 
-  const inMatch = title.match(/\b(?:in|te)\s+([A-ZÀ-ÿ][A-Za-zÀ-ÿ'’\-\s]{1,28})$/);
-  if (inMatch) {
-    city = inMatch[1].trim().replace(/[.,]+$/, '');
+  // Format like "Brandweer met spoed · Zuideropgaande, Hollandscheveld"
+  const dotCommaMatch = title.match(/·\s*([^,·]{3,42}),\s*([A-ZÀ-ÿ][A-Za-zÀ-ÿ'’\-\s]{1,28})$/);
+  if (dotCommaMatch) {
+    street = dotCommaMatch[1].replace(/\b\d{7}\b/g, '').trim();
+    city = normalizeCityCandidate(dotCommaMatch[2]);
   }
 
-  const addrMatch = desc.match(
-    /([A-ZÀ-ÿ][a-zà-ÿA-ZÀ-ÿ'’\-]+(?:straat|laan|weg|plein|gracht|singel|dijk|kade|pad|steeg|ring|dreef|markt|baan|hof|oord|park|berg|bos)(?:\s+\d+[a-zA-Z]?)?)/
-  );
-  if (addrMatch) {
-    street = addrMatch[1].trim();
+  if (!street) {
+    const streetPatterns = [
+      /([A-ZÀ-ÿ][a-zà-ÿA-ZÀ-ÿ'’\-]+(?:\s+[a-zà-ÿA-ZÀ-ÿ'’\-]+){0,2}(?:straat|laan|weg|plein|gracht|singel|dijk|kade|pad|steeg|dreef|markt|baan)(?:\s+\d{1,4}[a-zA-Z]?)?)\b/,
+      /([A-ZÀ-ÿ][a-zà-ÿA-ZÀ-ÿ'’\-]+\s+\d{1,4}[a-zA-Z]?)\b/,
+    ];
+    for (const re of streetPatterns) {
+      const m = desc.match(re) || title.match(re);
+      if (m) {
+        const candidate = m[1].trim();
+        if (!city || candidate.toLowerCase() !== city.toLowerCase()) {
+          street = candidate;
+          break;
+        }
+      }
+    }
   }
 
-  if (!street && !city) {
+  // City extraction: priority -> "in/te <Plaats>", "postcode <Plaats>", structured split, known keywords
+  if (!city) {
+    const inMatch = combined.match(/\b(?:in|te)\s+([A-ZÀ-ÿ][A-Za-zÀ-ÿ'’\-\s]{1,28})(?=\s*(?:[,.;·:\-]|$|\b\d{4}|\b\d{7}))/);
+    if (inMatch) {
+      city = normalizeCityCandidate(inMatch[1]);
+    }
+  }
+
+  if (!city && postalCode) {
+    const afterPc = combined.match(/\b\d{4}\s?[A-Z]{2}\s+([A-ZÀ-ÿ][A-Za-zÀ-ÿ'’\-]{1,26}(?:\s+[A-Za-zÀ-ÿ'’\-]{1,16}){0,2})/);
+    if (afterPc) {
+      city = normalizeCityCandidate(afterPc[1]);
+    }
+  }
+
+  if (!city) {
     const parts = title.split(/\s[-–—:]\s/).map((p) => p.trim()).filter(Boolean);
     if (parts.length >= 2) {
-      const candidateCity = parts[parts.length - 1].replace(/\d{7}/g, '').trim();
-      if (candidateCity.length >= 2 && candidateCity.length <= 28 && /^[A-ZÀ-ÿ]/.test(candidateCity)) {
-        city = candidateCity;
-      }
-      if (parts.length >= 3) {
-        street = parts[parts.length - 2].replace(/\d{7}/g, '').trim();
+      const candidateCity = normalizeCityCandidate(parts[parts.length - 1]);
+      if (candidateCity) city = candidateCity;
+      if (!street && parts.length >= 3) {
+        street = parts[parts.length - 2].replace(/\b\d{7}\b/g, '').trim();
       }
     }
   }
@@ -294,12 +397,26 @@ function parseStreetAndCity(
     }
   }
 
-  const readableSummary = title
+  // Check if title is like "a1 luttelgeest 209161" -> extract city token
+  if (!city) {
+    const a1Match = title.match(/\b(?:A1|A2|B1|B2|P\s?1|P\s?2|P\s?3)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’\-]{2,24})\s+\d{5,7}\b/i);
+    if (a1Match) {
+      const c = normalizeCityCandidate(a1Match[1]);
+      if (c) city = c.charAt(0).toUpperCase() + c.slice(1);
+    }
+  }
+
+  // Never allow "Nederland" as fake city
+  if (INVALID_CITY_WORDS.has(city.toLowerCase())) {
+    city = '';
+  }
+
+  const readableSummary = desc
     .replace(/\b\d{7}\b/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
-  return { street, city, road, readableSummary };
+  return { street, postalCode, city, municipality, road, readableSummary };
 }
 
 function parseCoord(value: unknown): number | undefined {
@@ -333,7 +450,9 @@ export interface ParsedIncident {
   priority: number;
   priorityCode: string;
   street: string;
+  postalCode?: string;
   city: string;
+  municipality?: string;
   region: string;
   province: string;
   road: string;
@@ -348,6 +467,80 @@ export interface ParsedIncident {
   sourceUrl: string;
 }
 
+export interface SourceStatus {
+  source: string;
+  sourceName: string;
+  ok: boolean;
+  count: number;
+  message?: string;
+}
+
+function buildIncident(params: {
+  rawTitle: string;
+  rawDesc: string;
+  sourceName: string;
+  defaultDiscipline?: string;
+  pubDateStr?: string;
+  safeUrl?: string;
+  guid?: string;
+  lat?: number;
+  lon?: number;
+}): ParsedIncident | null {
+  const rawTitle = stripHtml(params.rawTitle);
+  const rawDesc = stripHtml(params.rawDesc);
+  if (!rawTitle && !rawDesc) return null;
+
+  const fullText = `${rawTitle} ${rawDesc}`;
+  const discipline = detectDiscipline(fullText, params.defaultDiscipline);
+  const { priority, priorityCode } = detectPriority(fullText, discipline);
+  const capcodes = extractCapcodes(fullText);
+  const callSigns = extractCallSigns(fullText);
+  const { street, postalCode, city, municipality, road, readableSummary } = parseAddressDetails(
+    rawTitle,
+    rawDesc
+  );
+  const { region, province } = inferRegionProvince(`${rawTitle} ${rawDesc} ${city} ${municipality}`);
+
+  const parsedTime = params.pubDateStr ? Date.parse(params.pubDateStr) : NaN;
+  const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+  const timeDisplay = new Date(timestamp).toLocaleTimeString('nl-NL', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZone: 'Europe/Amsterdam',
+  });
+
+  const exactLocation = isValidNlCoord(params.lat, params.lon);
+  const safeUrl = params.safeUrl && /^https?:\/\//i.test(params.safeUrl) ? params.safeUrl : '';
+  const idSeed = `${params.guid || safeUrl || rawTitle}|${timestamp}`;
+  const incidentId = sha256Hex(idSeed);
+
+  return {
+    incidentId,
+    title: rawTitle || readableSummary.slice(0, 120),
+    readableSummary: readableSummary || '',
+    rawMessage: rawDesc || rawTitle,
+    discipline,
+    priority,
+    priorityCode,
+    street,
+    ...(postalCode ? { postalCode } : {}),
+    city,
+    ...(municipality ? { municipality } : {}),
+    region,
+    province,
+    road,
+    timeDisplay,
+    incidentTimestampMillis: timestamp,
+    ...(exactLocation ? { latitude: params.lat, longitude: params.lon } : {}),
+    exactLocation,
+    capcodes,
+    callSigns,
+    sourceName: params.sourceName,
+    sourceUrl: safeUrl,
+  };
+}
+
 function parseRssXml(xmlText: string, sourceName: string, defaultDiscipline?: string): ParsedIncident[] {
   const parsed = xmlParser.parse(xmlText);
   const channel = parsed?.rss?.channel || parsed?.feed;
@@ -357,29 +550,8 @@ function parseRssXml(xmlText: string, sourceName: string, defaultDiscipline?: st
 
   const out: ParsedIncident[] = [];
   for (const item of items.slice(0, 80)) {
-    const rawTitle = stripHtml(String(item.title ?? ''));
-    const rawDesc = stripHtml(String(item.description ?? item.summary ?? item.content ?? ''));
-    if (!rawTitle && !rawDesc) continue;
-
-    const fullText = `${rawTitle} ${rawDesc}`;
-    const discipline = detectDiscipline(fullText, defaultDiscipline);
-    const { priority, priorityCode } = detectPriority(fullText, discipline);
-    const capcodes = extractCapcodes(fullText);
-    const callSigns = extractCallSigns(fullText);
-    const { street, city, road, readableSummary } = parseStreetAndCity(rawTitle, rawDesc);
-    const { region, province } = inferRegionProvince(`${rawTitle} ${rawDesc} ${city}`);
-
-    const pubDateStr = String(item.pubDate ?? item.updated ?? item.published ?? '');
-    const parsedTime = pubDateStr ? Date.parse(pubDateStr) : NaN;
-    const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
-    const d = new Date(timestamp);
-    const timeDisplay = d.toLocaleTimeString('nl-NL', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      timeZone: 'Europe/Amsterdam',
-    });
-
+    const rawTitle = String(item.title ?? '');
+    const rawDesc = String(item.description ?? item.summary ?? item.content ?? '');
     let lat = parseCoord(item['geo:lat']);
     let lon = parseCoord(item['geo:long']);
     if ((lat === undefined || lon === undefined) && typeof item['georss:point'] === 'string') {
@@ -387,44 +559,110 @@ function parseRssXml(xmlText: string, sourceName: string, defaultDiscipline?: st
       lat = parseCoord(la);
       lon = parseCoord(lo);
     }
-    const exactLocation = isValidNlCoord(lat, lon);
-
     const linkObj = item.link as string | { '@_href'?: string } | undefined;
     const rawLink = typeof linkObj === 'string' ? linkObj : linkObj?.['@_href'] ?? '';
-    const safeUrl = /^https?:\/\//i.test(rawLink) ? rawLink : '';
     const guid =
       typeof item.guid === 'string'
         ? item.guid
         : item.guid && typeof item.guid === 'object'
           ? String((item.guid as Record<string, unknown>)['#text'] ?? '')
           : '';
-    const idSeed = `${guid || safeUrl || rawTitle}|${timestamp}`;
-    const incidentId = sha256Hex(idSeed);
-
-    out.push({
-      incidentId,
-      title: rawTitle || readableSummary.slice(0, 90),
-      readableSummary: readableSummary || rawTitle,
-      rawMessage: rawDesc || rawTitle,
-      discipline,
-      priority,
-      priorityCode,
-      street,
-      city,
-      region,
-      province,
-      road,
-      timeDisplay,
-      incidentTimestampMillis: timestamp,
-      ...(exactLocation ? { latitude: lat, longitude: lon } : {}),
-      exactLocation,
-      capcodes,
-      callSigns,
+    const built = buildIncident({
+      rawTitle,
+      rawDesc,
       sourceName,
-      sourceUrl: safeUrl,
+      defaultDiscipline,
+      pubDateStr: String(item.pubDate ?? item.updated ?? item.published ?? ''),
+      safeUrl: rawLink,
+      guid,
+      lat,
+      lon,
     });
+    if (built) out.push(built);
   }
   return out;
+}
+
+function parseJsonFeed(jsonText: string, sourceName: string, defaultDiscipline?: string): ParsedIncident[] {
+  try {
+    const data = JSON.parse(jsonText) as unknown;
+    const arr = Array.isArray(data)
+      ? data
+      : typeof data === 'object' && data !== null
+        ? (data as Record<string, unknown>).items ||
+          (data as Record<string, unknown>).alerts ||
+          (data as Record<string, unknown>).data ||
+          (data as Record<string, unknown>).meldingen ||
+          []
+        : [];
+    if (!Array.isArray(arr)) return [];
+
+    const out: ParsedIncident[] = [];
+    for (const raw of arr.slice(0, 80)) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const item = raw as Record<string, unknown>;
+      const title = String(item.title ?? item.melding ?? item.message ?? item.text ?? '');
+      const desc = String(item.description ?? item.details ?? item.rawMessage ?? item.body ?? '');
+      const built = buildIncident({
+        rawTitle: title,
+        rawDesc: desc,
+        sourceName,
+        defaultDiscipline,
+        pubDateStr: String(item.pubDate ?? item.timestamp ?? item.date ?? item.createdAt ?? ''),
+        safeUrl: String(item.url ?? item.link ?? ''),
+        guid: String(item.id ?? item.guid ?? ''),
+        lat: parseCoord(item.lat ?? item.latitude),
+        lon: parseCoord(item.lon ?? item.lng ?? item.longitude),
+      });
+      if (built) out.push(built);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseHtmlRows(htmlText: string, sourceName: string, defaultDiscipline?: string): {
+  items: ParsedIncident[];
+  isJsShell: boolean;
+} {
+  // Check for server-rendered alert rows (table <tr> or <article> / alert item divs)
+  const out: ParsedIncident[] = [];
+  const rowMatches = htmlText.match(/<(tr|article)[^>]*>[\s\S]*?<\/\1>/gi) || [];
+
+  for (const row of rowMatches.slice(0, 60)) {
+    const text = stripHtml(row);
+    if (text.length < 18 || text.length > 500) continue;
+
+    // Reject bare region/discipline filter rows (e.g. "Groningen Brandweer Ambulance Politie")
+    const withoutMenuWords = text
+      .replace(/\b(brandweer|ambulance|politie|lifeliner|mmt|knrm|kustwacht|traumaheli|alle|aan|uit)\b/gi, '')
+      .replace(/[^A-Za-zÀ-ÿ0-9]/g, '');
+    const hasPriorityOrCapOrTime =
+      /\b(P\s?[123]|PRIO\s?[123]|A[12]|B[12])\b/i.test(text) ||
+      /\b\d{7}\b/.test(text) ||
+      /\b\d{2}:\d{2}(:\d{2})?\b/.test(text);
+
+    if (!hasPriorityOrCapOrTime || withoutMenuWords.length < 8) continue;
+
+    const hrefMatch = row.match(/href="(https?:\/\/[^"]+)"/i);
+    const built = buildIncident({
+      rawTitle: text.slice(0, 120),
+      rawDesc: text,
+      sourceName,
+      defaultDiscipline,
+      safeUrl: hrefMatch ? hrefMatch[1] : 'https://monitor.p2000alarm.nl/',
+    });
+    if (built) out.push(built);
+  }
+
+  const looksLikeSpaShell =
+    out.length === 0 &&
+    /(id="root"|id="app"|__NEXT_DATA__|window\.__NUXT__|<script[^>]+type="module"|<script[^>]+src=|enable JavaScript|JavaScript is required)/i.test(
+      htmlText
+    );
+
+  return { items: out, isJsShell: looksLikeSpaShell || out.length === 0 };
 }
 
 // Keep upstream fetch timeout <= 7s so Vercel Hobby 10s limit returns cleanly
@@ -436,12 +674,61 @@ async function fetchWithTimeout(url: string, timeoutMs = 7000): Promise<globalTh
       signal: controller.signal,
       headers: {
         'User-Agent': USER_AGENT,
-        Accept: 'application/rss+xml, application/xml, text/xml, application/json;q=0.9, */*;q=0.5',
+        Accept: 'application/rss+xml, application/xml, text/xml, application/json, text/html;q=0.8, */*;q=0.5',
       },
     });
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchFeedAuto(feed: {
+  url: string;
+  sourceName: string;
+  defaultDiscipline?: string;
+  multiFormat?: boolean;
+}): Promise<{ items: ParsedIncident[]; offlineReason?: string }> {
+  const response = await fetchWithTimeout(feed.url, 7000);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const bodyText = await response.text();
+  const trimmed = bodyText.trim();
+
+  if (!feed.multiFormat) {
+    return { items: parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline) };
+  }
+
+  // 1. JSON detection
+  if (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const items = parseJsonFeed(bodyText, feed.sourceName, feed.defaultDiscipline);
+    if (items.length > 0) return { items };
+  }
+
+  // 2. RSS / Atom XML detection
+  if (
+    contentType.includes('xml') ||
+    trimmed.startsWith('<?xml') ||
+    /<rss[\s>]|<feed[\s>]/i.test(trimmed.slice(0, 400))
+  ) {
+    const items = parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline);
+    if (items.length > 0) return { items };
+  }
+
+  // 3. Server-rendered HTML table / article rows detection
+  const { items, isJsShell } = parseHtmlRows(bodyText, feed.sourceName, feed.defaultDiscipline);
+  if (items.length > 0) {
+    return { items };
+  }
+
+  // Honest offline status if JS-only shell (never invent fake alerts)
+  return {
+    items: [],
+    offlineReason: isJsShell
+      ? 'Bron laadt meldingen via JavaScript (geen open RSS/JSON-feed)'
+      : 'Geen open P2000-rijen gevonden op deze bron',
+  };
 }
 
 export async function fetchRssSingle(sourceKeyRaw: string): Promise<{
@@ -460,16 +747,25 @@ export async function fetchRssSingle(sourceKeyRaw: string): Promise<{
   }
 
   try {
-    const response = await fetchWithTimeout(feed.url, 7000);
-    if (!response.ok) {
-      throw new Error(`Feed returned ${response.status}`);
+    const { items, offlineReason } = await fetchFeedAuto(feed);
+    if (offlineReason && items.length === 0) {
+      const payload = {
+        source: sourceKey,
+        sourceName: feed.sourceName,
+        fetchedAt: Date.now(),
+        offline: true,
+        message: offlineReason,
+        error: offlineReason,
+        items: [],
+      };
+      rssCache.set(sourceKey, { data: payload, expiresAt: Date.now() + 60_000 });
+      return { status: 200, body: payload };
     }
-    const xml = await response.text();
-    const items = parseRssXml(xml, feed.sourceName, feed.defaultDiscipline);
     const payload = {
       source: sourceKey,
       sourceName: feed.sourceName,
       fetchedAt: Date.now(),
+      offline: false,
       items,
     };
     rssCache.set(sourceKey, { data: payload, expiresAt: Date.now() + RSS_TTL_MS });
@@ -483,6 +779,7 @@ export async function fetchRssSingle(sourceKeyRaw: string): Promise<{
       body: {
         error: `Feed (${feed.sourceName}) tijdelijk niet bereikbaar.`,
         source: sourceKey,
+        offline: true,
         detail: err instanceof Error ? err.message : 'Onbekende fout',
         items: [],
       },
@@ -499,18 +796,12 @@ export async function fetchRssCombined(): Promise<{
     return { status: 200, body: cached.data as Record<string, unknown> };
   }
 
-  const sources = ['all', 'sirenes'] as const;
+  const sources = ['all', 'sirenes', 'p2000alarm'] as const;
   const results = await Promise.allSettled(
     sources.map(async (key) => {
       const feed = ALLOWED_FEEDS[key];
-      const response = await fetchWithTimeout(feed.url, 7000);
-      if (!response.ok) throw new Error(`${feed.sourceName}: HTTP ${response.status}`);
-      const xml = await response.text();
-      return {
-        key,
-        sourceName: feed.sourceName,
-        items: parseRssXml(xml, feed.sourceName, feed.defaultDiscipline),
-      };
+      const { items, offlineReason } = await fetchFeedAuto(feed);
+      return { key, sourceName: feed.sourceName, items, offlineReason };
     })
   );
 
@@ -518,19 +809,50 @@ export async function fetchRssCombined(): Promise<{
   const seen = new Set<string>();
   const activeSources: string[] = [];
   const errors: string[] = [];
+  const sourceStatuses: SourceStatus[] = [];
 
-  for (const r of results) {
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    const key = sources[i];
+    const feed = ALLOWED_FEEDS[key];
     if (r.status === 'fulfilled') {
-      activeSources.push(r.value.sourceName);
+      if (r.value.items.length > 0) {
+        activeSources.push(r.value.sourceName);
+        sourceStatuses.push({
+          source: key,
+          sourceName: feed.sourceName,
+          ok: true,
+          count: r.value.items.length,
+        });
+      } else {
+        sourceStatuses.push({
+          source: key,
+          sourceName: feed.sourceName,
+          ok: false,
+          count: 0,
+          message: r.value.offlineReason || 'Geen meldingen ontvangen',
+        });
+        if (r.value.offlineReason) {
+          errors.push(`${feed.sourceName}: ${r.value.offlineReason}`);
+        }
+      }
       for (const item of r.value.items) {
-        const dedupKey = `${item.discipline}|${item.city.toLowerCase()}|${item.readableSummary.toLowerCase().slice(0, 48)}|${Math.floor(item.incidentTimestampMillis / 120_000)}`;
+        const dedupKey = `${item.discipline}|${item.city.toLowerCase()}|${item.title.toLowerCase().slice(0, 48)}|${Math.floor(item.incidentTimestampMillis / 120_000)}`;
         if (!seen.has(dedupKey)) {
           seen.add(dedupKey);
           merged.push(item);
         }
       }
     } else {
-      errors.push(r.reason instanceof Error ? r.reason.message : 'Bron onbereikbaar');
+      const msg = r.reason instanceof Error ? r.reason.message : 'Bron onbereikbaar';
+      sourceStatuses.push({
+        source: key,
+        sourceName: feed.sourceName,
+        ok: false,
+        count: 0,
+        message: msg,
+      });
+      errors.push(`${feed.sourceName}: ${msg}`);
     }
   }
 
@@ -538,13 +860,157 @@ export async function fetchRssCombined(): Promise<{
   const payload = {
     fetchedAt: Date.now(),
     activeSources,
+    sourceStatuses,
     errors,
-    items: merged.slice(0, 120),
+    items: merged.slice(0, 150),
   };
   if (merged.length > 0) {
     rssCache.set('__combined__', { data: payload, expiresAt: Date.now() + RSS_TTL_MS });
   }
   return { status: 200, body: payload };
+}
+
+// ==========================================
+// Live Dutch ADS-B Air Support tracking
+// ==========================================
+export interface AirSupportAircraftPayload {
+  hex: string;
+  registration: string;
+  callsign: string;
+  name: string;
+  role: 'trauma' | 'police' | 'medical';
+  lat: number;
+  lon: number;
+  altitudeMeters: number;
+  speedKmh: number;
+  heading: number;
+  onGround: boolean;
+  type: string;
+}
+
+function classifyDutchAircraft(ac: Record<string, unknown>): {
+  match: boolean;
+  name: string;
+  role: 'trauma' | 'police' | 'medical';
+} {
+  const hex = String(ac.hex || '').toLowerCase().trim();
+  const reg = String(ac.r || ac.reg || '').toUpperCase().trim();
+  const flight = String(ac.flight || '').toUpperCase().trim();
+
+  const matchesHex = NL_AIR_SUPPORT_HEX.has(hex);
+  const matchesReg = NL_AIR_SUPPORT_REG_RE.test(reg);
+  const matchesCs = NL_AIR_SUPPORT_CALLSIGN_RE.test(flight);
+
+  if (!matchesHex && !matchesReg && !matchesCs) {
+    return { match: false, name: '', role: 'trauma' };
+  }
+
+  // Friendly name mapping
+  if (/PH-PX[A-Z]/i.test(reg) || /(ZXP|ZULU|POLIC)/i.test(flight)) {
+    return {
+      match: true,
+      name: flight ? `Politie Zulu (${flight})` : `Politie Zulu (${reg || hex.toUpperCase()})`,
+      role: 'police',
+    };
+  }
+  if (/LIFELN?1|LL1/i.test(flight) || reg === 'PH-TTR' || reg === 'PH-UMC') {
+    return { match: true, name: `Lifeliner 1 (${reg || flight})`, role: 'trauma' };
+  }
+  if (/LIFELN?2|LL2/i.test(flight) || reg === 'PH-LLN') {
+    return { match: true, name: `Lifeliner 2 (${reg || flight})`, role: 'trauma' };
+  }
+  if (/LIFELN?3|LL3/i.test(flight) || reg === 'PH-DOC') {
+    return { match: true, name: `Lifeliner 3 (${reg || flight})`, role: 'trauma' };
+  }
+  if (/LIFELN?4|LL4/i.test(flight) || reg === 'PH-MAA') {
+    return { match: true, name: `Lifeliner 4 (${reg || flight})`, role: 'trauma' };
+  }
+  if (/MEDIC/i.test(flight) || reg === 'PH-HOW' || reg === 'PH-OOP') {
+    return { match: true, name: `Medic 01 (${reg || flight})`, role: 'medical' };
+  }
+
+  return {
+    match: true,
+    name: flight || reg || `Luchtsteun (${hex.toUpperCase()})`,
+    role: 'trauma',
+  };
+}
+
+export async function fetchAirSupportAircraft(): Promise<{
+  status: number;
+  body: Record<string, unknown>;
+}> {
+  if (adsbCache && adsbCache.expiresAt > Date.now()) {
+    return { status: 200, body: adsbCache.data as Record<string, unknown> };
+  }
+
+  let lastError = 'ADS-B bronnen tijdelijk onbereikbaar';
+  for (const url of ADSB_URLS) {
+    try {
+      const r = await fetchWithTimeout(url, 6500);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const json = (await r.json()) as {
+        ac?: Array<Record<string, unknown>>;
+        aircraft?: Array<Record<string, unknown>>;
+      };
+      const list = Array.isArray(json.ac)
+        ? json.ac
+        : Array.isArray(json.aircraft)
+          ? json.aircraft
+          : [];
+      const aircraft: AirSupportAircraftPayload[] = [];
+
+      for (const ac of list) {
+        const lat = parseCoord(ac.lat);
+        const lon = parseCoord(ac.lon);
+        if (lat === undefined || lon === undefined) continue;
+        const info = classifyDutchAircraft(ac);
+        if (!info.match) continue;
+
+        const altRaw = ac.alt_baro;
+        const onGround = altRaw === 'ground' || (typeof altRaw === 'number' && altRaw <= 50);
+        const altFt = typeof altRaw === 'number' && Number.isFinite(altRaw) ? altRaw : 0;
+        const gsKnots = typeof ac.gs === 'number' && Number.isFinite(ac.gs) ? ac.gs : 0;
+        const track = typeof ac.track === 'number' && Number.isFinite(ac.track) ? ac.track : 0;
+
+        aircraft.push({
+          hex: String(ac.hex || '').toLowerCase(),
+          registration: String(ac.r || ac.reg || '').toUpperCase() || 'Onbekend',
+          callsign: String(ac.flight || '').trim().toUpperCase(),
+          name: info.name,
+          role: info.role,
+          lat,
+          lon,
+          altitudeMeters: Math.max(0, Math.round(altFt * 0.3048)),
+          speedKmh: Math.max(0, Math.round(gsKnots * 1.852)),
+          heading: Math.round(track),
+          onGround,
+          type: String(ac.t || ''),
+        });
+      }
+
+      const payload = {
+        fetchedAt: Date.now(),
+        source: url.includes('adsb.lol') ? 'adsb.lol' : 'adsb.fi',
+        aircraft,
+      };
+      adsbCache = { data: payload, expiresAt: Date.now() + ADSB_TTL_MS };
+      return { status: 200, body: payload };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : lastError;
+    }
+  }
+
+  if (adsbCache) {
+    return {
+      status: 200,
+      body: { ...(adsbCache.data as Record<string, unknown>), stale: true },
+    };
+  }
+  return {
+    status: 502,
+    body: { error: lastError, fetchedAt: Date.now(), aircraft: [] },
+  };
 }
 
 export async function fetchGeocode(queryRaw: string): Promise<{

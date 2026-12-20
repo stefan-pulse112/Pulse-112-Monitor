@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import {
+  fetchAirSupportAircraft,
   fetchGeocode,
   fetchRoute,
   fetchRssCombined,
@@ -58,10 +59,15 @@ async function startServer() {
     res.status(result.status).json(result.body);
   });
 
+  app.get('/api/airsupport', async (_req: Request, res: Response) => {
+    const result = await fetchAirSupportAircraft();
+    res.status(result.status).json(result.body);
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

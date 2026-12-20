@@ -98,10 +98,21 @@ export function LiveMap({
     }
 
     // Rit-HUD Route Mode
-    if (route) {
+    if (
+      route &&
+      Number.isFinite(route.station.lat) &&
+      Number.isFinite(route.station.lon) &&
+      Number.isFinite(route.targetLat) &&
+      Number.isFinite(route.targetLon)
+    ) {
       const lineColor = isDark ? '#F87171' : '#C81E1E';
-      if (route.coordinates.length >= 2) {
-        L.polyline(route.coordinates, {
+      const validCoords = Array.isArray(route.coordinates)
+        ? route.coordinates.filter(
+            (pt) => Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])
+          )
+        : [];
+      if (validCoords.length >= 2) {
+        L.polyline(validCoords, {
           color: lineColor,
           weight: 4,
           opacity: 0.92,
@@ -150,11 +161,17 @@ export function LiveMap({
         fillOpacity: 1,
       }).addTo(group);
 
-      const bounds = L.latLngBounds([
-        [route.station.lat, route.station.lon],
-        [route.targetLat, route.targetLon],
-      ]);
-      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: true });
+      try {
+        const bounds = L.latLngBounds([
+          [route.station.lat, route.station.lon],
+          [route.targetLat, route.targetLon],
+        ]);
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: false });
+        }
+      } catch {
+        // Ignore bounds fit error if map container is still sizing
+      }
       return;
     }
 
@@ -189,7 +206,11 @@ export function LiveMap({
       });
 
       const metaLabel = DISCIPLINE_META[inc.discipline]?.label || 'Overig';
-      const titleText = inc.city || inc.region;
+      const cityDisplay =
+        inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())
+          ? inc.city
+          : '';
+      const titleText = cityDisplay || (inc.region !== 'Nederland' ? inc.region : '');
       const popupContainer = document.createElement('div');
       popupContainer.style.minWidth = '175px';
       popupContainer.style.fontFamily = 'Plus Jakarta Sans, sans-serif';
@@ -201,14 +222,14 @@ export function LiveMap({
       popupContainer.appendChild(kicker);
 
       const summary = document.createElement('div');
-      summary.textContent = inc.readableSummary;
+      summary.textContent = inc.title || inc.readableSummary;
       summary.style.fontSize = '12px';
       summary.style.marginTop = '3px';
       summary.style.lineHeight = '1.35';
       popupContainer.appendChild(summary);
 
       const loc = document.createElement('div');
-      loc.textContent = [inc.street, titleText, inc.timeDisplay].filter(Boolean).join(' · ');
+      loc.textContent = [inc.street, titleText, inc.timeDisplay].filter(Boolean).join(' · ') || 'Adres onbekend';
       loc.style.fontSize = '11px';
       loc.style.opacity = '0.72';
       loc.style.marginTop = '4px';

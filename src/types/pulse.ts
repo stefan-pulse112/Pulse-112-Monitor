@@ -6,11 +6,13 @@ export type Discipline =
   | 'KNRM'
   | 'OVERIG';
 
-export type NavTab = 'monitor' | 'favorieten' | 'filters' | 'systeem' | 'beheer';
+export type NavTab = 'monitor' | 'luchtsteun' | 'favorieten' | 'filters' | 'systeem' | 'beheer';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ChangelogCategory = 'NEW' | 'IMPROVED' | 'FIXED';
+
+export type BroadcastPriority = 'INFO' | 'IMPORTANT' | 'URGENT';
 
 export interface Incident {
   incidentId: string;
@@ -21,7 +23,9 @@ export interface Incident {
   priority: number; // 1 = PRIO 1 / A1, 2 = PRIO 2 / A2, 3 = PRIO 3 / B1/B2, 0 = INFO
   priorityCode: string;
   street: string;
+  postalCode?: string;
   city: string;
+  municipality?: string;
   region: string;
   province: string;
   road: string;
@@ -36,6 +40,14 @@ export interface Incident {
   sourceUrl: string;
 }
 
+export interface SourceStatus {
+  source: string;
+  sourceName: string;
+  ok: boolean;
+  count: number;
+  message?: string;
+}
+
 export interface FavoriteItem {
   userId: string;
   incidentId: string;
@@ -46,7 +58,9 @@ export interface FavoriteItem {
   priority: number;
   priorityCode: string;
   street: string;
+  postalCode?: string;
   city: string;
+  municipality?: string;
   region: string;
   province: string;
   road: string;
@@ -75,7 +89,15 @@ export interface FilterState {
   centerLat: number;
   centerLon: number;
   centerLabel: string;
-  feedSource: 'combined' | 'all' | 'sirenes' | 'brandweer' | 'ambulance' | 'politie' | 'knrm';
+  feedSource:
+    | 'combined'
+    | 'all'
+    | 'sirenes'
+    | 'p2000alarm'
+    | 'brandweer'
+    | 'ambulance'
+    | 'politie'
+    | 'knrm';
 }
 
 export interface StationInfo {
@@ -97,6 +119,38 @@ export interface RouteEstimate {
   coordinates: [number, number][];
   calculatedAt: number;
   approximate: boolean;
+}
+
+export interface AirSupportAircraft {
+  hex: string;
+  registration: string;
+  callsign: string;
+  name: string;
+  role: 'trauma' | 'police' | 'medical';
+  lat: number;
+  lon: number;
+  altitudeMeters: number;
+  speedKmh: number;
+  heading: number;
+  onGround: boolean;
+  type: string;
+}
+
+export interface AirSupportPrefs {
+  departureAlerts: boolean;
+  proximityAlerts: boolean;
+}
+
+export interface AdminBroadcast {
+  id: string;
+  title: string;
+  message: string;
+  priority: BroadcastPriority;
+  visibility: 'published';
+  createdByUid: string;
+  createdByEmail: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ChangelogEntry {

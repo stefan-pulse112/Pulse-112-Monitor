@@ -1,8 +1,13 @@
 import { useRef, useState } from 'react';
-import { Bookmark, Check, Navigation, Route as RouteIcon, Trash2 } from 'lucide-react';
+import { Bookmark, Check, MapPin, Navigation, Route as RouteIcon, Trash2 } from 'lucide-react';
 import { FavoriteItem, Incident } from '../types/pulse';
 import { DISCIPLINE_META, getDisciplineHex, getPriorityHex } from '../lib/theme';
-import { buildGoogleMapsUrl } from '../lib/geo';
+import {
+  buildGoogleMapsUrl,
+  displayAddress,
+  getSecondarySummary,
+  hasKnownAddress,
+} from '../lib/geo';
 
 interface FavoritesViewProps {
   favorites: FavoriteItem[];
@@ -22,7 +27,9 @@ function favoriteToIncident(fav: FavoriteItem): Incident {
     priority: fav.priority,
     priorityCode: fav.priorityCode,
     street: fav.street,
+    ...(fav.postalCode ? { postalCode: fav.postalCode } : {}),
     city: fav.city,
+    ...(fav.municipality ? { municipality: fav.municipality } : {}),
     region: fav.region,
     province: fav.province,
     road: fav.road,
@@ -61,6 +68,9 @@ function SwipeFavoriteCard({
   const discColor = getDisciplineHex(item.discipline, isDark);
   const prioColor = getPriorityHex(item.priority, isDark);
   const discLabel = DISCIPLINE_META[item.discipline]?.label || 'Overig';
+  const secondary = getSecondarySummary(item.title, item.readableSummary);
+  const knownAddr = hasKnownAddress(item);
+  const mapsUrl = knownAddr ? buildGoogleMapsUrl(item) : '';
 
   const handleTouchStart = (e: React.TouchEvent) => {
     startXRef.current = e.touches[0].clientX;
@@ -132,10 +142,14 @@ function SwipeFavoriteCard({
               <span className="font-mono-data p112-text-muted">{item.timeDisplay}</span>
             </div>
             <h2 className="text-sm font-semibold p112-text mt-1 leading-snug">
-              {item.readableSummary}
+              {item.title || item.readableSummary}
             </h2>
-            <p className="text-xs p112-text-muted mt-0.5">
-              {[item.street, item.city, item.region].filter(Boolean).join(' · ')}
+            {secondary && (
+              <p className="text-xs p112-text-muted mt-0.5 leading-snug">{secondary}</p>
+            )}
+            <p className="text-xs p112-text-muted mt-1 inline-flex items-start gap-1.5">
+              <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{displayAddress(item)}</span>
             </p>
           </div>
           <button
@@ -174,7 +188,7 @@ function SwipeFavoriteCard({
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => onOpenRitHud(favoriteToIncident(item))}
@@ -183,15 +197,26 @@ function SwipeFavoriteCard({
             <RouteIcon className="w-3.5 h-3.5" aria-hidden="true" />
             Rit-HUD
           </button>
-          <a
-            href={buildGoogleMapsUrl(item)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
-            Maps
-          </a>
+          {knownAddr && mapsUrl ? (
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+              Open op Google Maps
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text-muted text-xs font-semibold inline-flex items-center gap-1.5 opacity-55 cursor-not-allowed"
+            >
+              <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+              Adres onbekend (Google Maps uit)
+            </button>
+          )}
         </div>
       </article>
     </div>

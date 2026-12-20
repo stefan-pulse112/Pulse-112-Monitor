@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import {
+  AdminBroadcast,
   AdminDirectoryEntry,
+  AirSupportAircraft,
+  AirSupportPrefs,
   AppConfigGlobal,
   BetaAccessRecord,
   BetaFeedback,
@@ -11,10 +14,11 @@ import {
   FilterState,
   Incident,
   NavTab,
+  SourceStatus,
   ThemeMode,
 } from './types/pulse';
 import { PRIMARY_ADMIN_EMAIL, storage } from './lib/storage';
-import { haversineKm, resolveApproxCoords } from './lib/geo';
+import { haversineKm, isAirSupport, resolveApproxCoords } from './lib/geo';
 import {
   auth,
   getFriendlyAuthErrorNl,
@@ -25,6 +29,8 @@ import {
 import {
   addCoAdminFs,
   checkIsCoAdmin,
+  createAdminBroadcastFs,
+  deleteAdminBroadcastFs,
   deleteBetaFeedbackFs,
   deleteBetaInviteFs,
   deleteChangelogFs,
@@ -34,6 +40,7 @@ import {
   removeCoAdminFs,
   saveAppConfigFs,
   submitBetaFeedbackFs,
+  subscribeAdminBroadcasts,
   subscribeAdminDirectory,
   subscribeAppConfig,
   subscribeBetaAccessList,
@@ -49,13 +56,17 @@ import {
   upsertFavoriteFs,
 } from './lib/firestoreSync';
 import { InstallBanner, OfflineBanner } from './components/InstallBanner';
+import { BroadcastBanner } from './components/BroadcastBanner';
 import { FloatingBottomNav } from './components/FloatingBottomNav';
 import { MonitorView } from './components/MonitorView';
+import { AirSupportView } from './components/AirSupportView';
 import { FavoritesView } from './components/FavoritesView';
 import { FiltersView } from './components/FiltersView';
 import { SystemView } from './components/SystemView';
 import { AdminView } from './components/AdminView';
 import { RitHudView } from './components/RitHudView';
+import { BetaGateView } from './components/BetaGateView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 function resolveIsDark(mode: ThemeMode): boolean {
   if (mode === 'dark') return true;
@@ -64,7 +75,7 @@ function resolveIsDark(mode: ThemeMode): boolean {
 }
 
 const DEFAULT_CONFIG: AppConfigGlobal = {
-  betaGateRequired: false,
+  betaGateRequired: true,
   maintenanceMode: false,
   announcementBanner: '',
   minVersionCode: 0,
@@ -79,16 +90,15 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('monitor');
   const [ritHudIncident, setRitHudIncident] = useState<Incident | null>(null);
 
-  // Firebase Auth state
+  // Firebase Auth & Beta Access Gate state
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [accessChecked, setAccessChecked] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [myAccess, setMyAccess] = useState<BetaAccessRecord | null>(null);
-  const [inviteInput, setInviteInput] = useState('');
-  const [inviteError, setInviteError] = useState<string | null>(null);
 
   // Live RSS Feed state
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -96,18 +106,63 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [activeSources, setActiveSources] = useState<string[]>([]);
+  const [sourceStatuses, setSourceStatuses] = useState<SourceStatus[]>([]);
+
+  // Air Support (ADS-B + notifications) state
+  const [airPrefs, setAirPrefs] = useState<AirSupportPrefs>(() => storage.getAirSupportPrefs());
+  const [aircraft, setAircraft] = useState<AirSupportAircraft[]>([]);
+  const [tracks, setTracks] = useState<Record<string, [number, number][]>>({});
+  const [aircraftSource, setAircraftSource] = useState('');
+  const [loadingAircraft, setLoadingAircraft] = useState(false);
+  const [aircraftError, setAircraftError] = useState<string | null>(null);
+  const [lastAircraftAt, setLastAircraftAt] = useState<number | null>(null);
+  const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [airToast, setAirToast] = useState<{ title: string; body: string } | null>(null);
+
+  const prevAircraftOnGroundRef = useRef<Map<string, boolean>>(new Map());
+  const seenAirIncidentIdsRef = useRef<Set<string> | null>(null);
+  const proximityCooldownRef = useRef<Map<string, number>>(new Map());
+  const airToastTimerRef = useRef<number | null>(null);
 
   // Filters stored locally on device
   const [filters, setFilters] = useState<FilterState>(() => storage.getFilters());
 
-  // Firestore-synced state (empty until loaded)
+  // Firestore-synced state
   const [favorites, setFavorites] = useState<FavoriteItem[]>(() => storage.getFavorites());
   const [changelog, setChangelog] = useState<ChangelogEntry[]>(() => storage.getChangelog());
+  const [broadcasts, setBroadcasts] = useState<AdminBroadcast[]>([]);
+  const [activeBroadcast, setActiveBroadcast] = useState<AdminBroadcast | null>(null);
   const [invites, setInvites] = useState<BetaInvite[]>([]);
   const [testers, setTesters] = useState<BetaAccessRecord[]>([]);
   const [feedback, setFeedback] = useState<BetaFeedback[]>([]);
   const [config, setConfig] = useState<AppConfigGlobal>(DEFAULT_CONFIG);
   const [admins, setAdmins] = useState<AdminDirectoryEntry[]>([]);
+
+  const showBrowserNotification = useCallback((title: string, body: string, tag: string) => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    try {
+      new Notification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag,
+      });
+    } catch {
+      // Ignore platforms blocking constructor notifications outside SW
+    }
+  }, []);
+
+  const triggerAirAlert = useCallback(
+    (title: string, body: string, tag: string) => {
+      setAirToast({ title, body });
+      if (airToastTimerRef.current) window.clearTimeout(airToastTimerRef.current);
+      airToastTimerRef.current = window.setTimeout(() => setAirToast(null), 9000);
+      showBrowserNotification(title, body, tag);
+    },
+    [showBrowserNotification]
+  );
 
   // Boot Firestore connection check once
   useEffect(() => {
@@ -119,43 +174,70 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setSyncError(null);
+      setAuthError(null);
       if (!nextUser) {
         setIsAdmin(false);
         setMyAccess(null);
+        setAccessChecked(true);
         setInvites([]);
         setTesters([]);
         setFeedback([]);
         setAdmins([]);
+        setRitHudIncident(null);
         setAuthReady(true);
         return;
       }
+      setAccessChecked(false);
       const adminOk = await checkIsCoAdmin(nextUser.email);
       setIsAdmin(adminOk);
+      if (adminOk) {
+        setAccessChecked(true);
+      }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  // Subscribe to public/authenticated Firestore collections: app_config/global & published changelog_updates
+  // Subscribe to app_config/global, changelog_updates & admin_broadcasts once signed in
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !user) return;
     const unsubCfg = subscribeAppConfig(
       (cfg) => setConfig(cfg),
-      () => {
-        // Ignore read denial when signed out if rules require auth
-      }
+      () => {}
     );
     const unsubChangelog = subscribePublishedChangelog(
       (entries) => setChangelog(entries),
-      () => {
-        // Keep cached entries if rules require auth
-      }
+      () => {}
+    );
+    const unsubBroadcasts = subscribeAdminBroadcasts(
+      (items) => {
+        setBroadcasts(items);
+        if (items.length === 0) return;
+        const newest = items[0];
+        const lastSeen = storage.getLastSeenBroadcastId();
+        if (!lastSeen) {
+          // Very first load: silently record newest ID so users are not spammed
+          storage.setLastSeenBroadcastId(newest.id);
+          return;
+        }
+        if (newest.id !== lastSeen) {
+          storage.setLastSeenBroadcastId(newest.id);
+          setActiveBroadcast(newest);
+          showBrowserNotification(
+            newest.priority === 'URGENT' ? `URGENT: ${newest.title}` : newest.title,
+            newest.message,
+            `broadcast-${newest.id}`
+          );
+        }
+      },
+      () => {}
     );
     return () => {
       unsubCfg();
       unsubChangelog();
+      unsubBroadcasts();
     };
-  }, [authReady, user?.uid]);
+  }, [authReady, user, showBrowserNotification]);
 
   // Subscribe to user-scoped favorites & beta_access when signed in
   useEffect(() => {
@@ -171,8 +253,13 @@ export default function App() {
     );
     const unsubAccess = subscribeMyBetaAccess(
       user.uid,
-      (rec) => setMyAccess(rec),
-      () => {}
+      (rec) => {
+        setMyAccess(rec);
+        setAccessChecked(true);
+      },
+      () => {
+        setAccessChecked(true);
+      }
     );
     return () => {
       unsubFavs();
@@ -230,8 +317,14 @@ export default function App() {
     }
   }, [themeMode]);
 
-  // Fetch live P2000 RSS feed via Express proxy
+  // Determine Beta Gate access state
+  const hasBetaAccess = Boolean(
+    user && (isAdmin || myAccess?.status === 'approved')
+  );
+
+  // Fetch live P2000 RSS feed via proxy once user has beta access
   const fetchFeed = useCallback(async () => {
+    if (!hasBetaAccess) return;
     setLoading(true);
     try {
       const url =
@@ -243,14 +336,38 @@ export default function App() {
       const data = (await res.json()) as {
         items?: Incident[];
         activeSources?: string[];
+        sourceStatuses?: SourceStatus[];
         sourceName?: string;
         fetchedAt?: number;
+        offline?: boolean;
+        message?: string;
         error?: string;
       };
+      if (Array.isArray(data.sourceStatuses)) {
+        setSourceStatuses(data.sourceStatuses);
+      } else if (data.offline && data.message) {
+        setSourceStatuses([
+          {
+            source: filters.feedSource,
+            sourceName: data.sourceName || filters.feedSource,
+            ok: false,
+            count: 0,
+            message: data.message,
+          },
+        ]);
+      } else {
+        setSourceStatuses([]);
+      }
+
       if (Array.isArray(data.items) && data.items.length > 0) {
         setIncidents(data.items);
         setLastUpdatedAt(data.fetchedAt || Date.now());
         setActiveSources(data.activeSources || (data.sourceName ? [data.sourceName] : []));
+        setError(null);
+      } else if (data.offline && data.message) {
+        setIncidents([]);
+        setLastUpdatedAt(data.fetchedAt || Date.now());
+        setActiveSources([]);
         setError(null);
       } else if (data.error) {
         setError(data.error);
@@ -264,13 +381,153 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [filters.feedSource]);
+  }, [filters.feedSource, hasBetaAccess]);
 
   useEffect(() => {
-    fetchFeed();
+    if (!hasBetaAccess) return;
+    void fetchFeed();
     const id = window.setInterval(fetchFeed, 30_000);
     return () => window.clearInterval(id);
-  }, [fetchFeed]);
+  }, [fetchFeed, hasBetaAccess]);
+
+  // Poll live ADS-B air-support aircraft every 20 seconds
+  const fetchAirSupport = useCallback(async () => {
+    if (!hasBetaAccess) return;
+    setLoadingAircraft(true);
+    try {
+      const res = await fetch('/api/airsupport');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        aircraft?: AirSupportAircraft[];
+        source?: string;
+        fetchedAt?: number;
+        error?: string;
+      };
+      if (Array.isArray(data.aircraft)) {
+        const list = data.aircraft;
+        setAircraft(list);
+        setAircraftSource(data.source || '');
+        setLastAircraftAt(data.fetchedAt || Date.now());
+        setAircraftError(data.error || null);
+
+        // Append positions to flight tracks (keep last 30 points per hex)
+        setTracks((prev) => {
+          const next = { ...prev };
+          for (const ac of list) {
+            if (!Number.isFinite(ac.lat) || !Number.isFinite(ac.lon)) continue;
+            const existing = next[ac.hex] || [];
+            const last = existing[existing.length - 1];
+            if (!last || Math.abs(last[0] - ac.lat) > 0.0004 || Math.abs(last[1] - ac.lon) > 0.0004) {
+              next[ac.hex] = [...existing.slice(-29), [ac.lat, ac.lon]];
+            }
+          }
+          return next;
+        });
+
+        // Departure transition alerts (onGround -> airborne)
+        const prevMap = prevAircraftOnGroundRef.current;
+        if (airPrefs.departureAlerts && prevMap.size > 0) {
+          for (const ac of list) {
+            const wasOnGround = prevMap.get(ac.hex);
+            if (wasOnGround === true && !ac.onGround) {
+              triggerAirAlert(
+                `${ac.name} opgestegen`,
+                `${ac.registration || ac.hex.toUpperCase()} is zojuist vertrokken (${ac.altitudeMeters} m, ${ac.speedKmh} km/u).`,
+                `dep-${ac.hex}`
+              );
+            }
+          }
+        }
+        const nextGroundMap = new Map<string, boolean>();
+        for (const ac of list) {
+          nextGroundMap.set(ac.hex, ac.onGround);
+        }
+        prevAircraftOnGroundRef.current = nextGroundMap;
+      }
+    } catch {
+      setAircraftError('ADS-B radar tijdelijk niet bereikbaar.');
+    } finally {
+      setLoadingAircraft(false);
+    }
+  }, [hasBetaAccess, airPrefs.departureAlerts, triggerAirAlert]);
+
+  useEffect(() => {
+    if (!hasBetaAccess) return;
+    void fetchAirSupport();
+    const id = window.setInterval(fetchAirSupport, 20_000);
+    return () => window.clearInterval(id);
+  }, [fetchAirSupport, hasBetaAccess]);
+
+  // Watch browser geolocation while 5 km proximity alert is enabled
+  useEffect(() => {
+    if (!hasBetaAccess || !airPrefs.proximityAlerts) {
+      return;
+    }
+    if (!('geolocation' in navigator)) {
+      setLocationError('Locatiebepaling wordt niet ondersteund op dit apparaat.');
+      return;
+    }
+    setLocationError(null);
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setUserLocation([pos.coords.latitude, pos.coords.longitude]);
+        setLocationError(null);
+      },
+      () => {
+        setLocationError('Geen toestemming voor locatie of GPS niet beschikbaar.');
+      },
+      { enableHighAccuracy: false, maximumAge: 30_000, timeout: 10_000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [hasBetaAccess, airPrefs.proximityAlerts]);
+
+  // Trigger 5 km proximity alerts with 15-minute cooldown per aircraft
+  useEffect(() => {
+    if (!airPrefs.proximityAlerts || !userLocation || aircraft.length === 0) return;
+    const now = Date.now();
+    const cooldownMs = 15 * 60_000;
+    for (const ac of aircraft) {
+      if (ac.onGround || !Number.isFinite(ac.lat) || !Number.isFinite(ac.lon)) continue;
+      const dist = haversineKm(userLocation[0], userLocation[1], ac.lat, ac.lon);
+      if (dist <= 5) {
+        const lastAlert = proximityCooldownRef.current.get(ac.hex) || 0;
+        if (now - lastAlert >= cooldownMs) {
+          proximityCooldownRef.current.set(ac.hex, now);
+          triggerAirAlert(
+            `${ac.name} in de buurt`,
+            `${ac.name} vliegt ongeveer 5 km boven je — kijk nu naar buiten!`,
+            `prox-${ac.hex}`
+          );
+        }
+      }
+    }
+  }, [aircraft, airPrefs.proximityAlerts, userLocation, triggerAirAlert]);
+
+  const requestNotificationPermission = async () => {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore denied prompt
+      }
+    }
+  };
+
+  const handleToggleDepartureAlerts = async () => {
+    const nextVal = !airPrefs.departureAlerts;
+    if (nextVal) await requestNotificationPermission();
+    const next: AirSupportPrefs = { ...airPrefs, departureAlerts: nextVal };
+    setAirPrefs(next);
+    storage.saveAirSupportPrefs(next);
+  };
+
+  const handleToggleProximityAlerts = async () => {
+    const nextVal = !airPrefs.proximityAlerts;
+    if (nextVal) await requestNotificationPermission();
+    const next: AirSupportPrefs = { ...airPrefs, proximityAlerts: nextVal };
+    setAirPrefs(next);
+    storage.saveAirSupportPrefs(next);
+  };
 
   // Sign-in / Sign-out
   const handleSignIn = async () => {
@@ -287,22 +544,58 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOutFirebase();
+    setRitHudIncident(null);
     setActiveTab('monitor');
   };
 
-  const handleRedeemInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    setInviteError(null);
-    try {
-      await redeemInviteCodeFs(user, inviteInput, filters.region || 'Nederland');
-      setInviteInput('');
-    } catch (err) {
-      setInviteError(err instanceof Error ? err.message : 'Code ongeldig.');
-    }
+  const handleRedeemInvite = async (code: string) => {
+    if (!user) throw new Error('Log eerst in met Google.');
+    await redeemInviteCodeFs(user, code, filters.region || 'Nederland');
   };
 
-  // Filtered incidents
+  // Split incidents strictly: normal Monitor vs Luchtsteun (MMT / Lifeliner / Politie Zulu)
+  const airSupportIncidents = useMemo(
+    () => incidents.filter((inc) => isAirSupport(inc)),
+    [incidents]
+  );
+
+  const monitorBaseIncidents = useMemo(
+    () => incidents.filter((inc) => !isAirSupport(inc)),
+    [incidents]
+  );
+
+  // Trigger departure notification on new air-support P2000 alerts (silent seed on first load)
+  useEffect(() => {
+    if (airSupportIncidents.length === 0) return;
+    if (seenAirIncidentIdsRef.current === null) {
+      seenAirIncidentIdsRef.current = new Set(airSupportIncidents.map((i) => i.incidentId));
+      return;
+    }
+    const seen = seenAirIncidentIdsRef.current;
+    for (const inc of airSupportIncidents) {
+      if (!seen.has(inc.incidentId)) {
+        seen.add(inc.incidentId);
+        if (airPrefs.departureAlerts) {
+          const rawTitle = inc.title || inc.readableSummary;
+          const place =
+            inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())
+              ? inc.city
+              : inc.region !== 'Nederland'
+                ? inc.region
+                : '';
+          const matchUnit = rawTitle.match(/\b(lifeliner\s?\d|medic\s?01|zulu\s?\d*|mmt)\b/i);
+          const unitLabel = matchUnit ? matchUnit[1] : 'Luchtsteun';
+          triggerAirAlert(
+            place ? `${unitLabel} vertrokken naar ${place}` : `${unitLabel} gealarmeerd`,
+            rawTitle,
+            `p2000-air-${inc.incidentId}`
+          );
+        }
+      }
+    }
+  }, [airSupportIncidents, airPrefs.departureAlerts, triggerAirAlert]);
+
+  // Filtered normal Monitor incidents
   const filteredIncidents = useMemo(() => {
     const capTokens = filters.capcodeQuery
       .split(/[,;\s]+/)
@@ -311,7 +604,7 @@ export default function App() {
     const searchLower = filters.searchQuery.trim().toLowerCase();
     const cityLower = filters.city.trim().toLowerCase();
 
-    return incidents.filter((inc) => {
+    return monitorBaseIncidents.filter((inc) => {
       if (!filters.disciplines.includes(inc.discipline) && inc.discipline !== 'OVERIG') {
         return false;
       }
@@ -342,11 +635,11 @@ export default function App() {
       }
       return true;
     });
-  }, [incidents, filters]);
+  }, [monitorBaseIncidents, filters]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
-    if (filters.disciplines.length < 5) count += 1;
+    if (filters.disciplines.length < 4) count += 1;
     if (filters.priorities.length < 4) count += 1;
     if (filters.province) count += 1;
     if (filters.region) count += 1;
@@ -389,7 +682,9 @@ export default function App() {
         priority: incident.priority,
         priorityCode: incident.priorityCode,
         street: incident.street,
+        ...(incident.postalCode ? { postalCode: incident.postalCode } : {}),
         city: incident.city,
+        ...(incident.municipality ? { municipality: incident.municipality } : {}),
         region: incident.region,
         province: incident.province,
         road: incident.road,
@@ -398,7 +693,7 @@ export default function App() {
         ...(incident.latitude !== undefined ? { latitude: incident.latitude } : {}),
         ...(incident.longitude !== undefined ? { longitude: incident.longitude } : {}),
         exactLocation: incident.exactLocation,
-        capcodes: incident.capcodes,
+        capcodes: Array.isArray(incident.capcodes) ? incident.capcodes : [],
         sourceName: incident.sourceName,
         sourceUrl: incident.sourceUrl,
         note: '',
@@ -457,184 +752,247 @@ export default function App() {
     await submitBetaFeedbackFs(user, category, message, region, extraAdminEmails);
   };
 
+  const handleOpenRitHud = (incident: Incident) => {
+    setRitHudIncident(incident);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
   const handleSelectTab = (tab: NavTab) => {
     setRitHudIncident(null);
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
-  const isBetaBlocked =
-    config.betaGateRequired && !isAdmin && myAccess?.status !== 'approved';
+  // Mandatory Beta Gate: always require Google Sign-In + Admin/Approved Invite Code
+  if (!authReady || (user && !accessChecked)) {
+    return (
+      <BetaGateView
+        mode="loading"
+        user={user}
+        myAccess={myAccess}
+        authLoading={authLoading}
+        authError={authError}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onRedeemCode={handleRedeemInvite}
+      />
+    );
+  }
+
+  if (!user) {
+    return (
+      <BetaGateView
+        mode="signin"
+        user={null}
+        myAccess={null}
+        authLoading={authLoading}
+        authError={authError}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onRedeemCode={handleRedeemInvite}
+      />
+    );
+  }
+
+  if (!isAdmin && myAccess?.status !== 'approved') {
+    return (
+      <BetaGateView
+        mode="invite"
+        user={user}
+        myAccess={myAccess}
+        authLoading={authLoading}
+        authError={authError}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onRedeemCode={handleRedeemInvite}
+      />
+    );
+  }
 
   return (
-    <div className="min-h-dvh p112-bg p112-text pt-safe px-safe flex flex-col">
-      <OfflineBanner />
-      <InstallBanner />
-
-      <main className="flex-1 min-h-0">
-        {isBetaBlocked && activeTab !== 'systeem' ? (
-          <div className="max-w-md mx-auto px-5 py-16 space-y-4">
-            <div className="p112-surface border p112-border rounded-2xl p-5 space-y-3 text-center">
-              <h1 className="text-base font-bold p112-text">Beta-toegang vereist</h1>
-              <p className="text-xs p112-text-muted leading-relaxed">
-                {user
-                  ? 'Vul je uitnodigingscode in om toegang te krijgen tot Pulse 112 Monitor.'
-                  : 'Log in met je Google-account en gebruik een geldige uitnodigingscode.'}
-              </p>
-              {!user ? (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={authLoading}
-                  className="w-full min-h-[44px] rounded-xl p112-primary-bg text-xs font-semibold"
-                >
-                  {authLoading ? 'Bezig met inloggen…' : 'Inloggen met Google'}
-                </button>
-              ) : (
-                <form onSubmit={handleRedeemInvite} className="space-y-2.5 text-left">
-                  <input
-                    type="text"
-                    value={inviteInput}
-                    onChange={(e) => setInviteInput(e.target.value)}
-                    placeholder="Bijv. PULSE-IOS-2026"
-                    className="w-full h-11 px-3 rounded-xl p112-surface-variant border p112-border text-sm font-mono-data uppercase p112-text"
-                  />
-                  {inviteError && (
-                    <p className="text-xs" style={{ color: 'var(--p112-prio1)' }}>
-                      {inviteError}
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    className="w-full min-h-[44px] rounded-xl p112-primary-bg text-xs font-semibold"
-                  >
-                    Toegang activeren
-                  </button>
-                </form>
-              )}
-              {authError && (
-                <p className="text-xs" style={{ color: 'var(--p112-prio1)' }}>
-                  {authError}
-                </p>
-              )}
-            </div>
-          </div>
-        ) : ritHudIncident ? (
-          <RitHudView
-            incident={ritHudIncident}
-            isDark={isDark}
-            isFavorite={favoriteIds.has(ritHudIncident.incidentId)}
-            onToggleFavorite={toggleFavorite}
-            onBack={() => setRitHudIncident(null)}
+    <ErrorBoundary
+      fallbackTitle="Weergavefout in Pulse 112"
+      onReset={() => {
+        setRitHudIncident(null);
+        setActiveTab('monitor');
+      }}
+    >
+      <div className="min-h-dvh p112-bg p112-text pt-safe px-safe flex flex-col">
+        <OfflineBanner />
+        <InstallBanner />
+        {activeBroadcast && (
+          <BroadcastBanner
+            broadcast={activeBroadcast}
+            onDismiss={() => setActiveBroadcast(null)}
           />
-        ) : activeTab === 'monitor' ? (
-          config.maintenanceMode && !isAdmin ? (
-            <div className="max-w-md mx-auto px-6 py-20 text-center">
-              <h1 className="text-lg font-bold p112-text">Onderhoudsmodus actief</h1>
-              <p className="text-xs p112-text-muted mt-2 leading-relaxed">
-                Pulse 112 Monitor wordt tijdelijk bijgewerkt. Probeer het later opnieuw.
-              </p>
-            </div>
-          ) : (
-            <MonitorView
-              incidents={filteredIncidents}
-              totalUnfilteredCount={incidents.length}
-              loading={loading}
-              error={error}
-              lastUpdatedAt={lastUpdatedAt}
-              activeSources={activeSources}
-              filters={filters}
-              onUpdateFilters={updateFilters}
+        )}
+        {!activeBroadcast && airToast && (
+          <BroadcastBanner
+            broadcast={{
+              id: 'air-toast',
+              title: airToast.title,
+              message: airToast.body,
+              priority: 'IMPORTANT',
+              visibility: 'published',
+              createdByUid: 'radar',
+              createdByEmail: 'Luchtsteun Radar',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            }}
+            onDismiss={() => setAirToast(null)}
+          />
+        )}
+
+        <main className="flex-1 min-h-0">
+          {ritHudIncident ? (
+            <ErrorBoundary
+              fallbackTitle="Rit-HUD kon niet worden geopend"
+              resetLabel="← Terug naar Monitor"
+              onReset={() => setRitHudIncident(null)}
+            >
+              <RitHudView
+                incident={ritHudIncident}
+                isDark={isDark}
+                isFavorite={favoriteIds.has(ritHudIncident.incidentId)}
+                onToggleFavorite={toggleFavorite}
+                onBack={() => setRitHudIncident(null)}
+              />
+            </ErrorBoundary>
+          ) : activeTab === 'monitor' ? (
+            config.maintenanceMode && !isAdmin ? (
+              <div className="max-w-md mx-auto px-6 py-20 text-center">
+                <h1 className="text-lg font-bold p112-text">Onderhoudsmodus actief</h1>
+                <p className="text-xs p112-text-muted mt-2 leading-relaxed">
+                  Pulse 112 Monitor wordt tijdelijk bijgewerkt. Probeer het later opnieuw.
+                </p>
+              </div>
+            ) : (
+              <MonitorView
+                incidents={filteredIncidents}
+                totalUnfilteredCount={monitorBaseIncidents.length}
+                loading={loading}
+                error={error}
+                lastUpdatedAt={lastUpdatedAt}
+                activeSources={activeSources}
+                sourceStatuses={sourceStatuses}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={toggleFavorite}
+                onOpenRitHud={handleOpenRitHud}
+                onRefresh={fetchFeed}
+                isDark={isDark}
+                announcementBanner={config.announcementBanner}
+              />
+            )
+          ) : activeTab === 'luchtsteun' ? (
+            <AirSupportView
+              incidents={airSupportIncidents}
+              aircraft={aircraft}
+              tracks={tracks}
+              sourceName={aircraftSource}
+              loadingAircraft={loadingAircraft}
+              aircraftError={aircraftError}
+              lastAircraftAt={lastAircraftAt}
+              onRefreshAircraft={fetchAirSupport}
+              prefs={airPrefs}
+              onToggleDepartureAlerts={handleToggleDepartureAlerts}
+              onToggleProximityAlerts={handleToggleProximityAlerts}
+              userLocation={userLocation}
+              locationError={locationError}
               favoriteIds={favoriteIds}
               onToggleFavorite={toggleFavorite}
-              onOpenRitHud={(inc) => setRitHudIncident(inc)}
-              onRefresh={fetchFeed}
+              onOpenRitHud={handleOpenRitHud}
               isDark={isDark}
-              announcementBanner={config.announcementBanner}
             />
-          )
-        ) : activeTab === 'favorieten' ? (
-          <FavoritesView
-            favorites={favorites}
-            onUpdateNote={updateFavoriteNote}
-            onDelete={deleteFavorite}
-            onOpenRitHud={(inc) => setRitHudIncident(inc)}
-            isDark={isDark}
-          />
-        ) : activeTab === 'filters' ? (
-          <FiltersView
-            filters={filters}
-            onUpdate={updateFilters}
-            isDark={isDark}
-            matchingCount={filteredIncidents.length}
-          />
-        ) : activeTab === 'systeem' ? (
-          <SystemView
-            themeMode={themeMode}
-            onChangeTheme={setThemeMode}
-            changelog={changelog}
-            onSubmitFeedback={handleSubmitFeedback}
-            defaultRegion={filters.region}
-            user={user}
-            isAdmin={isAdmin}
-            authLoading={authLoading}
-            authError={authError}
-            onSignIn={handleSignIn}
-            onSignOut={handleSignOut}
-            syncError={syncError}
-          />
-        ) : (
-          isAdmin &&
-          user && (
-            <AdminView
-              currentEmail={user.email || PRIMARY_ADMIN_EMAIL}
-              invites={invites}
-              onCreateInvite={async (code, note, maxUses) => {
-                await upsertBetaInviteFs(
-                  {
-                    code,
-                    note,
-                    maxUses,
-                    usedCount: 0,
-                    active: true,
-                    expiresAtMillis: null,
-                    createdByUid: user.uid,
-                    adminEmails: [PRIMARY_ADMIN_EMAIL, ...extraAdminEmails],
-                    createdAt: Date.now(),
-                    updatedAt: Date.now(),
-                  },
-                  user.uid,
-                  extraAdminEmails
-                );
-              }}
-              onToggleInvite={toggleBetaInviteFs}
-              onDeleteInvite={deleteBetaInviteFs}
-              testers={testers}
-              onUpdateTesterStatus={updateBetaAccessStatusFs}
+          ) : activeTab === 'favorieten' ? (
+            <FavoritesView
+              favorites={favorites}
+              onUpdateNote={updateFavoriteNote}
+              onDelete={deleteFavorite}
+              onOpenRitHud={handleOpenRitHud}
+              isDark={isDark}
+            />
+          ) : activeTab === 'filters' ? (
+            <FiltersView
+              filters={filters}
+              onUpdate={updateFilters}
+              isDark={isDark}
+              matchingCount={filteredIncidents.length}
+            />
+          ) : activeTab === 'systeem' ? (
+            <SystemView
+              themeMode={themeMode}
+              onChangeTheme={setThemeMode}
               changelog={changelog}
-              onPublishChangelog={(entry) => publishChangelogFs(entry, user.uid)}
-              onDeleteChangelog={deleteChangelogFs}
-              config={config}
-              onSaveConfig={(next) => saveAppConfigFs(next, user.uid)}
-              admins={admins}
-              onAddCoAdmin={async (email) => {
-                await addCoAdminFs(email, user.uid);
-              }}
-              onRemoveCoAdmin={removeCoAdminFs}
-              feedback={feedback}
-              onDeleteFeedback={deleteBetaFeedbackFs}
+              onSubmitFeedback={handleSubmitFeedback}
+              defaultRegion={filters.region}
+              user={user}
+              isAdmin={isAdmin}
+              authLoading={authLoading}
+              authError={authError}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              syncError={syncError}
             />
-          )
-        )}
-      </main>
+          ) : (
+            isAdmin && (
+              <AdminView
+                currentEmail={user.email || PRIMARY_ADMIN_EMAIL}
+                invites={invites}
+                onCreateInvite={async (code, note, maxUses) => {
+                  await upsertBetaInviteFs(
+                    {
+                      code,
+                      note,
+                      maxUses,
+                      usedCount: 0,
+                      active: true,
+                      expiresAtMillis: null,
+                      createdByUid: user.uid,
+                      adminEmails: [PRIMARY_ADMIN_EMAIL, ...extraAdminEmails],
+                      createdAt: Date.now(),
+                      updatedAt: Date.now(),
+                    },
+                    user.uid,
+                    extraAdminEmails
+                  );
+                }}
+                onToggleInvite={toggleBetaInviteFs}
+                onDeleteInvite={deleteBetaInviteFs}
+                testers={testers}
+                onUpdateTesterStatus={updateBetaAccessStatusFs}
+                changelog={changelog}
+                onPublishChangelog={(entry) => publishChangelogFs(entry, user.uid)}
+                onDeleteChangelog={deleteChangelogFs}
+                broadcasts={broadcasts}
+                onSendBroadcast={async (input) => {
+                  await createAdminBroadcastFs(input, user);
+                }}
+                onDeleteBroadcast={deleteAdminBroadcastFs}
+                config={config}
+                onSaveConfig={(next) => saveAppConfigFs(next, user.uid)}
+                admins={admins}
+                onAddCoAdmin={async (email) => {
+                  await addCoAdminFs(email, user.uid);
+                }}
+                onRemoveCoAdmin={removeCoAdminFs}
+                feedback={feedback}
+                onDeleteFeedback={deleteBetaFeedbackFs}
+              />
+            )
+          )}
+        </main>
 
-      <FloatingBottomNav
-        activeTab={ritHudIncident ? 'monitor' : activeTab}
-        onSelect={handleSelectTab}
-        favoritesCount={favorites.length}
-        showAdmin={isAdmin}
-        activeFilterCount={activeFilterCount}
-      />
-    </div>
+        <FloatingBottomNav
+          activeTab={ritHudIncident ? 'monitor' : activeTab}
+          onSelect={handleSelectTab}
+          favoritesCount={favorites.length}
+          showAdmin={isAdmin}
+          activeFilterCount={activeFilterCount}
+          airSupportCount={airSupportIncidents.length}
+        />
+      </div>
+    </ErrorBoundary>
   );
 }

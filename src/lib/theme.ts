@@ -68,6 +68,13 @@ export const ALL_DISCIPLINES: Discipline[] = [
   'KNRM',
 ];
 
+export const MONITOR_DISCIPLINES: Discipline[] = [
+  'BRANDWEER',
+  'AMBULANCE',
+  'POLITIE',
+  'KNRM',
+];
+
 export function getDisciplineHex(discipline: Discipline, isDark: boolean): string {
   const meta = DISCIPLINE_META[discipline] || DISCIPLINE_META.OVERIG;
   return isDark ? meta.colorDark : meta.colorLight;
