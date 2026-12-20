@@ -390,7 +390,9 @@ export function subscribeBetaInvites(
             usedCount: typeof data.usedCount === 'number' ? data.usedCount : 0,
             active: Boolean(data.active),
             expiresAtMillis:
-              typeof data.expiresAtMillis === 'number' ? data.expiresAtMillis : null,
+              typeof data.expiresAtMillis === 'number' && Number.isFinite(data.expiresAtMillis)
+                ? Math.max(0, Math.trunc(data.expiresAtMillis))
+                : 0,
             createdByUid: String(data.createdByUid || ''),
             adminEmails: Array.isArray(data.adminEmails)
               ? data.adminEmails.map(String)
@@ -412,24 +414,31 @@ export async function upsertBetaInviteFs(
   extraAdmins: string[]
 ): Promise<void> {
   const code = invite.code.trim().toUpperCase().replace(/\s+/g, '-');
-  if (!/^[A-Z0-9][A-Z0-9\-_]{3,31}$/.test(code)) {
-    throw new Error('Code mag alleen hoofdletters, cijfers en streepjes bevatten (4–32 tekens).');
+  if (!/^[A-Z0-9\-]{4,32}$/.test(code)) {
+    throw new Error('Code mag alleen hoofdletters (A–Z), cijfers (0–9) en streepjes (-) bevatten (4–32 tekens).');
   }
+  const note = invite.note.trim().slice(0, 120);
+  const maxUses = Math.max(1, Math.min(1000, Math.trunc(Number(invite.maxUses) || 1)));
+  const expiresAtMillis =
+    typeof invite.expiresAtMillis === 'number' && Number.isFinite(invite.expiresAtMillis) && invite.expiresAtMillis > 0
+      ? Math.trunc(invite.expiresAtMillis)
+      : 0;
+  const adminEmails = buildAdminEmails(extraAdmins).slice(0, 20);
+
   const path = `beta_invites/${code}`;
-  const payload: Record<string, unknown> = {
+  // Exact 10 fields required by Android firestore.rules (hasAll & hasOnly)
+  const payload = {
     code,
-    note: invite.note.trim(),
-    maxUses: Math.max(1, Math.min(500, Math.trunc(Number(invite.maxUses) || 1))),
-    usedCount: Math.max(0, Math.trunc(Number(invite.usedCount) || 0)),
+    note,
+    maxUses,
+    usedCount: 0,
     active: Boolean(invite.active),
-    createdByUid: invite.createdByUid || uid,
-    adminEmails: buildAdminEmails(extraAdmins),
+    expiresAtMillis,
+    createdByUid: uid,
+    adminEmails,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (typeof invite.expiresAtMillis === 'number' && Number.isFinite(invite.expiresAtMillis)) {
-    payload.expiresAtMillis = Math.trunc(invite.expiresAtMillis);
-  }
   try {
     await setDoc(doc(db, 'beta_invites', code), payload);
   } catch (err) {

@@ -948,7 +948,7 @@ export default function App() {
                       maxUses,
                       usedCount: 0,
                       active: true,
-                      expiresAtMillis: null,
+                      expiresAtMillis: 0,
                       createdByUid: user.uid,
                       adminEmails: [PRIMARY_ADMIN_EMAIL, ...extraAdminEmails],
                       createdAt: Date.now(),

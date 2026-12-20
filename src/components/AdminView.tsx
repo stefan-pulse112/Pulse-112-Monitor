@@ -126,8 +126,19 @@ export function AdminView({
     e.preventDefault();
     const cleaned = newCode.trim().toUpperCase().replace(/\s+/g, '-');
     const code = cleaned || generateInviteCode();
+    if (!/^[A-Z0-9\-]{4,32}$/.test(code)) {
+      setStatusMsg({
+        type: 'err',
+        text: 'Code mag alleen hoofdletters (A–Z), cijfers (0–9) en streepjes (-) bevatten (4–32 tekens).',
+      });
+      return;
+    }
     await runAction(async () => {
-      await onCreateInvite(code, newNote.trim(), Math.max(1, Math.min(500, Math.trunc(Number(newMaxUses) || 10))));
+      await onCreateInvite(
+        code,
+        newNote.trim().slice(0, 120),
+        Math.max(1, Math.min(1000, Math.trunc(Number(newMaxUses) || 10)))
+      );
       setNewCode('');
       setNewNote('');
     }, `Code ${code} opgeslagen in Firestore.`);
@@ -241,6 +252,7 @@ export function AdminView({
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
+                  maxLength={32}
                   value={newCode}
                   onChange={(e) => setNewCode(e.target.value)}
                   placeholder="Code (optioneel)"
@@ -249,7 +261,7 @@ export function AdminView({
                 <input
                   type="number"
                   min={1}
-                  max={500}
+                  max={1000}
                   value={newMaxUses}
                   onChange={(e) => setNewMaxUses(Number(e.target.value))}
                   className="h-10 px-3 rounded-xl p112-surface-variant border p112-border text-xs font-mono-data p112-text"
@@ -257,9 +269,10 @@ export function AdminView({
               </div>
               <input
                 type="text"
+                maxLength={120}
                 value={newNote}
                 onChange={(e) => setNewNote(e.target.value)}
-                placeholder="Notitie / groep"
+                placeholder="Notitie / groep (max. 120 tekens)"
                 className="w-full h-10 px-3 rounded-xl p112-surface-variant border p112-border text-xs p112-text"
               />
               <button
