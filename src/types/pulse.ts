@@ -185,7 +185,7 @@ export interface BetaAccessRecord {
   email: string;
   displayName: string;
   inviteCode: string;
-  status: 'approved' | 'pending' | 'revoked';
+  status: 'active' | 'revoked';
   appVersionName: string;
   appVersionCode: number;
   deviceModel: string;

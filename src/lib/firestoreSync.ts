@@ -4,14 +4,15 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  increment,
   limit,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AdminBroadcast,
@@ -489,8 +490,7 @@ export function subscribeMyBetaAccess(
         email: String(d.email || ''),
         displayName: String(d.displayName || ''),
         inviteCode: String(d.inviteCode || ''),
-        status:
-          d.status === 'approved' || d.status === 'revoked' ? d.status : 'pending',
+        status: d.status === 'active' ? 'active' : 'revoked',
         appVersionName: String(d.appVersionName || APP_VERSION_NAME),
         appVersionCode: typeof d.appVersionCode === 'number' ? d.appVersionCode : APP_VERSION_CODE,
         deviceModel: String(d.deviceModel || 'iPhone Safari PWA'),
@@ -522,8 +522,7 @@ export function subscribeBetaAccessList(
             email: String(d.email || ''),
             displayName: String(d.displayName || ''),
             inviteCode: String(d.inviteCode || ''),
-            status:
-              d.status === 'approved' || d.status === 'revoked' ? d.status : 'pending',
+            status: (d.status === 'active' ? 'active' : 'revoked') as BetaAccessRecord['status'],
             appVersionName: String(d.appVersionName || ''),
             appVersionCode: typeof d.appVersionCode === 'number' ? d.appVersionCode : 0,
             deviceModel: String(d.deviceModel || ''),
@@ -562,67 +561,91 @@ export async function redeemInviteCodeFs(
   rawCode: string,
   lastRegion: string
 ): Promise<void> {
-  const code = rawCode.trim().toUpperCase();
+  const code = rawCode.trim().toUpperCase().replace(/\s+/g, '-');
   if (!code) throw new Error('Vul een uitnodigingscode in.');
+  if (!/^[A-Z0-9\-]{4,32}$/.test(code)) {
+    throw new Error('Ongeldig codeformaat. Gebruik alleen hoofdletters, cijfers en streepjes (4–32 tekens).');
+  }
+
   const inviteRef = doc(db, 'beta_invites', code);
   const accessRef = doc(db, 'beta_access', user.uid);
-  const deviceModel = /iphone|ipad|ipod/i.test(navigator.userAgent)
+  const deviceModel = (/iphone|ipad|ipod/i.test(navigator.userAgent)
     ? 'iPhone Safari PWA'
-    : 'Web PWA';
+    : 'Web PWA'
+  ).slice(0, 120);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const inviteSnap = await tx.get(inviteRef);
-      if (!inviteSnap.exists()) {
-        throw new Error('Deze uitnodigingscode bestaat niet.');
+    // allow create on beta_access only succeeds when no doc exists yet
+    const existingAccessSnap = await getDoc(accessRef);
+    if (existingAccessSnap.exists()) {
+      const existingStatus = String(existingAccessSnap.data().status || '');
+      if (existingStatus === 'active') {
+        return;
       }
-      const inv = inviteSnap.data();
-      if (!inv.active) {
-        throw new Error('Deze uitnodigingscode is gepauzeerd.');
-      }
-      const expires = typeof inv.expiresAtMillis === 'number' ? inv.expiresAtMillis : null;
-      if (expires && Date.now() > expires) {
-        throw new Error('Deze uitnodigingscode is verlopen.');
-      }
-      const usedCount = typeof inv.usedCount === 'number' ? inv.usedCount : 0;
-      const maxUses = typeof inv.maxUses === 'number' ? inv.maxUses : 1;
-      if (usedCount >= maxUses) {
-        throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
-      }
-
-      tx.update(inviteRef, {
-        usedCount: usedCount + 1,
-        updatedAt: serverTimestamp(),
-      });
-      tx.set(
-        accessRef,
-        {
-          userId: user.uid,
-          email: (user.email || '').toLowerCase(),
-          displayName: user.displayName || user.email || 'Tester',
-          inviteCode: code,
-          status: 'approved',
-          appVersionName: APP_VERSION_NAME,
-          appVersionCode: APP_VERSION_CODE,
-          deviceModel,
-          lastRegion: lastRegion || 'Nederland',
-          adminEmails: Array.isArray(inv.adminEmails) && inv.adminEmails.length > 0
-            ? inv.adminEmails
-            : [PRIMARY_ADMIN_EMAIL],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
+      throw new Error(
+        'Je account heeft al een bestaand (ingetrokken) beta-profiel. Vraag een beheerder om je status weer op Actief te zetten.'
       );
+    }
+
+    const inviteSnap = await getDoc(inviteRef);
+    if (!inviteSnap.exists()) {
+      throw new Error('Deze uitnodigingscode bestaat niet.');
+    }
+    const inv = inviteSnap.data();
+    if (inv.active !== true) {
+      throw new Error('Deze uitnodigingscode is gepauzeerd.');
+    }
+    const expires =
+      typeof inv.expiresAtMillis === 'number' && Number.isFinite(inv.expiresAtMillis)
+        ? inv.expiresAtMillis
+        : 0;
+    if (expires > 0 && Date.now() > expires) {
+      throw new Error('Deze uitnodigingscode is verlopen.');
+    }
+    const usedCount = typeof inv.usedCount === 'number' ? inv.usedCount : 0;
+    const maxUses = typeof inv.maxUses === 'number' ? inv.maxUses : 1;
+    if (usedCount >= maxUses) {
+      throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
+    }
+
+    const adminEmails = Array.isArray(inv.adminEmails)
+      ? inv.adminEmails
+          .map((e) => String(e).trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 20)
+      : [];
+
+    const batch = writeBatch(db);
+    // Only touch ['usedCount', 'updatedAt'] per Android firestore.rules
+    batch.update(inviteRef, {
+      usedCount: increment(1),
+      updatedAt: serverTimestamp(),
     });
+    // Exact 12 fields required by isValidBetaAccess() (hasAll & hasOnly)
+    batch.set(accessRef, {
+      userId: user.uid,
+      email: (user.email || '').trim().toLowerCase().slice(0, 200),
+      displayName: (user.displayName || user.email || 'Tester').trim().slice(0, 120),
+      inviteCode: code,
+      status: 'active',
+      appVersionName: APP_VERSION_NAME.slice(0, 32),
+      appVersionCode: Math.max(1, Math.min(1000000, Math.trunc(APP_VERSION_CODE) || 1)),
+      deviceModel,
+      lastRegion: (lastRegion || 'Nederland').trim().slice(0, 120),
+      adminEmails,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (err) {
     const fbCode =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code)
         : '';
     if (fbCode === 'permission-denied') {
+      console.error('redeemInviteCodeFs permission-denied:', err);
       throw new Error(
-        'Geen toestemming om deze code te verzilveren. Controleer of de code geldig is en neem contact op met een beheerder.'
+        'Geen toestemming om deze code te verzilveren. Controleer of de code actief is en neem contact op met een beheerder.'
       );
     }
     if (fbCode === 'unavailable' || fbCode === 'deadline-exceeded') {

@@ -319,7 +319,7 @@ export default function App() {
 
   // Determine Beta Gate access state
   const hasBetaAccess = Boolean(
-    user && (isAdmin || myAccess?.status === 'approved')
+    user && (isAdmin || myAccess?.status === 'active')
   );
 
   // Fetch live P2000 RSS feed via proxy once user has beta access
@@ -794,7 +794,7 @@ export default function App() {
     );
   }
 
-  if (!isAdmin && myAccess?.status !== 'approved') {
+  if (!isAdmin && myAccess?.status !== 'active') {
     return (
       <BetaGateView
         mode="invite"

@@ -347,8 +347,7 @@ export function AdminView({
                       }
                       className="h-9 px-2.5 rounded-xl p112-surface-variant border p112-border text-xs font-semibold p112-text"
                     >
-                      <option value="approved">Toegestaan</option>
-                      <option value="pending">In afwachting</option>
+                      <option value="active">Actief</option>
                       <option value="revoked">Ingetrokken</option>
                     </select>
                   </div>

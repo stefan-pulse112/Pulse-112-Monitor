@@ -119,7 +119,7 @@ const SEED_TESTERS: BetaAccessRecord[] = [
     email: PRIMARY_ADMIN_EMAIL,
     displayName: 'Stefan Geerds (Hoofdbeheerder)',
     inviteCode: 'OWNER',
-    status: 'approved',
+    status: 'active',
     appVersionName: APP_VERSION_NAME,
     appVersionCode: APP_VERSION_CODE,
     deviceModel: 'iPhone Safari PWA',
