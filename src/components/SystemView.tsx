@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  Bell,
+  BellOff,
   CheckCircle2,
   Download,
   LogIn,
@@ -11,15 +13,20 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { BetaFeedback, ChangelogEntry, ThemeMode } from '../types/pulse';
+import { BetaFeedback, ChangelogEntry, PushPrefs, ThemeMode } from '../types/pulse';
 import { APP_VERSION_NAME, PRIMARY_ADMIN_EMAIL } from '../lib/storage';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface SystemViewProps {
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
+  pushPrefs: PushPrefs;
+  onTogglePushEnabled: () => void;
+  onTogglePushSound: () => void;
   changelog: ChangelogEntry[];
   onSubmitFeedback: (category: BetaFeedback['category'], message: string, region: string) => Promise<void>;
   defaultRegion: string;
@@ -41,6 +48,9 @@ const CATEGORY_LABEL: Record<ChangelogEntry['category'], string> = {
 export function SystemView({
   themeMode,
   onChangeTheme,
+  pushPrefs,
+  onTogglePushEnabled,
+  onTogglePushSound,
   changelog,
   onSubmitFeedback,
   defaultRegion,
@@ -201,6 +211,98 @@ export function SystemView({
               );
             })}
           </div>
+        </section>
+
+        {/* Compact Push Notification Controls */}
+        <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold p112-text">Pushmeldingen</h2>
+            <span
+              className="text-[11px] font-semibold"
+              style={{ color: pushPrefs.enabled ? 'var(--p112-live)' : 'var(--p112-text-muted)' }}
+            >
+              {pushPrefs.enabled ? 'Aan' : 'Uit'}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              {pushPrefs.enabled ? (
+                <Bell className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <BellOff className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold p112-text">Meldingen ontvangen</p>
+                <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                  Hoofdschakelaar voor P2000-, luchtsteun- en beheermeldingen.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={pushPrefs.enabled}
+              aria-label="Pushmeldingen aan of uit"
+              onClick={onTogglePushEnabled}
+              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${
+                pushPrefs.enabled
+                  ? 'p112-primary-bg'
+                  : 'p112-surface-variant border p112-border'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full transition-transform ${
+                  pushPrefs.enabled
+                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-3 border-t p112-border">
+            <div className="flex items-start gap-2.5 min-w-0">
+              {pushPrefs.sound ? (
+                <Volume2 className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <VolumeX className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold p112-text">Geluid bij melding</p>
+                <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                  Subtiel meldingsgeluid bij nieuwe live meldingen in de app.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={pushPrefs.sound}
+              aria-label="Meldingsgeluid aan of uit"
+              disabled={!pushPrefs.enabled}
+              onClick={onTogglePushSound}
+              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-45 ${
+                pushPrefs.sound && pushPrefs.enabled
+                  ? 'p112-primary-bg'
+                  : 'p112-surface-variant border p112-border'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full transition-transform ${
+                  pushPrefs.sound && pushPrefs.enabled
+                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'denied' && (
+            <p className="text-[11px] pt-1" style={{ color: 'var(--p112-prio1)' }}>
+              Meldingen zijn geblokkeerd in je browserinstellingen. Sta ze handmatig toe voor browsernotificaties.
+            </p>
+          )}
         </section>
 
         {/* iPhone Web Install Status */}

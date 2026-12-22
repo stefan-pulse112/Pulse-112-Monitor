@@ -70,11 +70,6 @@ export const ALLOWED_FEEDS: Record<
 > = {
   all: { url: 'https://alarmeringen.nl/feeds/all.rss', sourceName: 'Alarmeringen.nl' },
   sirenes: { url: 'https://sirenes.app/rss.xml', sourceName: 'Sirenes.app' },
-  p2000alarm: {
-    url: 'https://monitor.p2000alarm.nl/',
-    sourceName: 'p2000alarm.nl',
-    multiFormat: true,
-  },
   brandweer: {
     url: 'https://alarmeringen.nl/feeds/discipline/brandweer.rss',
     sourceName: 'Alarmeringen.nl',
@@ -463,6 +458,8 @@ export interface ParsedIncident {
   exactLocation: boolean;
   capcodes: string[];
   callSigns: string[];
+  groupedRawMessages?: string[];
+  sources?: string[];
   sourceName: string;
   sourceUrl: string;
 }
@@ -651,7 +648,7 @@ function parseHtmlRows(htmlText: string, sourceName: string, defaultDiscipline?:
       rawDesc: text,
       sourceName,
       defaultDiscipline,
-      safeUrl: hrefMatch ? hrefMatch[1] : 'https://monitor.p2000alarm.nl/',
+      safeUrl: hrefMatch ? hrefMatch[1] : '',
     });
     if (built) out.push(built);
   }
@@ -787,66 +784,293 @@ export async function fetchRssSingle(sourceKeyRaw: string): Promise<{
   }
 }
 
-export async function fetchRssCombined(): Promise<{
+const SERVER_DEDUP_WINDOW_MS = 20 * 60_000;
+const SERVER_STOPWORDS = new Set([
+  'prio', 'brandweer', 'ambulance', 'politie', 'melding', 'spoed', 'met', 'grootst',
+  'mogelijke', 'gepaste', 'geen', 'regio', 'adres', 'dienst', 'inzet', 'directe',
+  'voor', 'naar', 'bij', 'een', 'het', 'van', 'aan', 'op', 'de', 'en', 'in', 'te',
+]);
+
+function sIsKnownCity(city?: string): boolean {
+  if (!city) return false;
+  const c = city.trim().toLowerCase();
+  return c.length >= 2 && c !== 'nederland' && c !== 'onbekend' && c !== 'unknown';
+}
+
+function sIsAirSupport(inc: ParsedIncident): boolean {
+  if (inc.discipline === 'TRAUMAHELI') return true;
+  return AIR_SUPPORT_TEXT_RE.test(`${inc.title || ''} ${inc.readableSummary || ''} ${inc.rawMessage || ''}`);
+}
+
+function sNormStreet(raw?: string): string {
+  if (!raw) return '';
+  const s = raw
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b\d{1,5}[a-z]?(?:-\d{1,5}[a-z]?)?\s*$/i, '')
+    .replace(/^(?:van\s+der|van\s+de|het|de)\s+/i, '')
+    .replace(/[^a-zà-ÿ0-9\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.length >= 4 ? s : '';
+}
+
+function sFingerprint(inc: ParsedIncident): string {
+  return `${inc.title || ''} ${inc.rawMessage || inc.readableSummary || ''}`
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b(p2000\s+melding|directe\s+inzet|melding|dienst|prioriteit|prio|regio|adres)\b/gi, ' ')
+    .replace(/\b(met\s+grootst\s+mogelijke\s+spoed|met\s+spoed|gepaste\s+spoed|geen\s+spoed)\b/gi, ' ')
+    .replace(/\b(a\s?[012]|b\s?[12]|p\s?[123])\b/gi, ' ')
+    .replace(/\b\d{7}\b/g, ' ')
+    .replace(/\b(?:ts|as|rv|hw|ovd|hv|db|pm|al|wo|amb|mmt|zulu)?\s?\d{2}-\d{3,4}\b/gi, ' ')
+    .replace(/[^a-zà-ÿ0-9\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sWords(inc: ParsedIncident): Set<string> {
+  const txt = `${inc.title || ''} ${inc.readableSummary || ''} ${inc.rawMessage || ''}`
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b\d{7}\b/g, ' ')
+    .replace(/\b\d{2}-\d{3,4}\b/g, ' ')
+    .replace(/[^a-zà-ÿ0-9\s]/gi, ' ');
+  const out = new Set<string>();
+  for (const t of txt.split(/\s+/)) {
+    if (t.length >= 4 && !/^\d+$/.test(t) && !SERVER_STOPWORDS.has(t)) out.add(t);
+  }
+  return out;
+}
+
+function sUnique(arr: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of arr) {
+    const clean = String(x || '').trim();
+    if (!clean) continue;
+    const k = clean.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sPrioRank(p: number): number {
+  return p === 1 ? 3 : p === 2 ? 2 : p === 3 ? 1 : 0;
+}
+
+function sHasHouseNo(street?: string): boolean {
+  return Boolean(street && /\b\d{1,5}[a-z]?\b/i.test(street));
+}
+
+function sDeduplicate(items: ParsedIncident[]): ParsedIncident[] {
+  const sorted = [...items].sort((a, b) => b.incidentTimestampMillis - a.incidentTimestampMillis);
+  const clusters: ParsedIncident[] = [];
+  const metas: Array<{ fp: string; words: Set<string>; st: string; air: boolean; caps: Set<string> }> = [];
+
+  for (const inc of sorted) {
+    const im = {
+      fp: sFingerprint(inc),
+      words: sWords(inc),
+      st: sNormStreet(inc.street),
+      air: sIsAirSupport(inc),
+      caps: new Set(inc.capcodes || []),
+    };
+    let hit = -1;
+    for (let i = 0; i < clusters.length; i++) {
+      const base = clusters[i];
+      const bm = metas[i];
+      const diff = Math.abs(base.incidentTimestampMillis - inc.incidentTimestampMillis);
+      if (diff > SERVER_DEDUP_WINDOW_MS) continue;
+      if (bm.air !== im.air) continue;
+      const da = (base.discipline || '').toUpperCase();
+      const db = (inc.discipline || '').toUpperCase();
+      if (da && db && da !== 'OVERIG' && db !== 'OVERIG' && da !== 'ONBEKEND' && db !== 'ONBEKEND' && da !== db) continue;
+
+      if (bm.fp.length >= 12 && bm.fp === im.fp) { hit = i; break; }
+      const ckA = sIsKnownCity(base.city);
+      const ckB = sIsKnownCity(inc.city);
+      const sameCity = ckA && ckB && base.city.trim().toLowerCase() === inc.city.trim().toLowerCase();
+      if (sameCity && bm.st.length >= 4 && bm.st === im.st) { hit = i; break; }
+      if (sameCity && base.road && inc.road && base.road.trim().toUpperCase().split(/\s+/)[0] === inc.road.trim().toUpperCase().split(/\s+/)[0]) {
+        hit = i; break;
+      }
+
+      let shared = 0;
+      for (const w of bm.words) if (im.words.has(w)) shared += 1;
+      const union = bm.words.size + im.words.size - shared;
+      const jaccard = union > 0 ? shared / union : 0;
+
+      if (diff <= 5 * 60_000 && shared >= 1 && jaccard >= 0.35 && bm.caps.size > 0 && im.caps.size > 0) {
+        let capShared = false;
+        for (const c of bm.caps) if (im.caps.has(c)) { capShared = true; break; }
+        if (capShared) { hit = i; break; }
+      }
+      if (sameCity && (shared >= 3 || (shared >= 2 && jaccard >= 0.45))) { hit = i; break; }
+      if ((!ckA || !ckB) && diff <= 10 * 60_000 && shared >= 3 && jaccard >= 0.65) { hit = i; break; }
+    }
+
+    if (hit >= 0) {
+      const base = clusters[hit];
+      const basePrio = sPrioRank(base.priority) >= sPrioRank(inc.priority);
+      const exact =
+        base.exactLocation && typeof base.latitude === 'number' && typeof base.longitude === 'number'
+          ? base
+          : inc.exactLocation && typeof inc.latitude === 'number' && typeof inc.longitude === 'number'
+            ? inc
+            : null;
+      let street = base.street || '';
+      if (!street && inc.street) street = inc.street;
+      else if (inc.street && !sHasHouseNo(street) && sHasHouseNo(inc.street)) street = inc.street;
+      const sources = sUnique([...(base.sources || [base.sourceName]), ...(inc.sources || [inc.sourceName])]);
+      const merged: ParsedIncident = {
+        ...base,
+        title: base.title.length >= inc.title.length ? base.title : inc.title,
+        readableSummary: base.readableSummary.length >= inc.readableSummary.length ? base.readableSummary : inc.readableSummary,
+        discipline: base.discipline && base.discipline !== 'OVERIG' ? base.discipline : inc.discipline,
+        priority: basePrio ? base.priority : inc.priority,
+        priorityCode: basePrio ? base.priorityCode : inc.priorityCode,
+        street,
+        ...(base.postalCode || inc.postalCode ? { postalCode: base.postalCode || inc.postalCode } : {}),
+        city: sIsKnownCity(base.city) ? base.city : sIsKnownCity(inc.city) ? inc.city : '',
+        ...(base.municipality || inc.municipality ? { municipality: base.municipality || inc.municipality } : {}),
+        region: base.region && base.region !== 'Nederland' ? base.region : inc.region,
+        province: base.province || inc.province,
+        road: base.road || inc.road,
+        incidentTimestampMillis: Math.max(base.incidentTimestampMillis, inc.incidentTimestampMillis),
+        ...(exact ? { latitude: exact.latitude, longitude: exact.longitude, exactLocation: true } : { exactLocation: false }),
+        callSigns: sUnique([...(base.callSigns || []), ...(inc.callSigns || [])]),
+        capcodes: sUnique([...(base.capcodes || []), ...(inc.capcodes || [])]),
+        groupedRawMessages: sUnique([...(base.groupedRawMessages || [base.rawMessage]), ...(inc.groupedRawMessages || [inc.rawMessage])]),
+        sources,
+        sourceName: sources.join(' + '),
+        sourceUrl: base.sourceUrl || inc.sourceUrl,
+      };
+      clusters[hit] = merged;
+      metas[hit] = {
+        fp: sFingerprint(merged),
+        words: sWords(merged),
+        st: sNormStreet(merged.street),
+        air: sIsAirSupport(merged),
+        caps: new Set(merged.capcodes || []),
+      };
+    } else {
+      clusters.push({
+        ...inc,
+        groupedRawMessages: sUnique(inc.groupedRawMessages || [inc.rawMessage]),
+        sources: sUnique(inc.sources || [inc.sourceName]),
+      });
+      metas.push(im);
+    }
+  }
+  return clusters.sort((a, b) => b.incidentTimestampMillis - a.incidentTimestampMillis);
+}
+
+function toCitySlug(rawCity?: string): string {
+  if (!rawCity) return '';
+  const slug = rawCity
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return /^[a-z0-9-]{2,60}$/.test(slug) ? slug : '';
+}
+
+export async function fetchRssCombined(opts?: {
+  city?: string;
+  disciplines?: string;
+}): Promise<{
   status: number;
   body: Record<string, unknown>;
 }> {
-  const cached = rssCache.get('__combined__');
+  const citySlug = toCitySlug(opts?.city);
+  const discList = (opts?.disciplines || '')
+    .split(',')
+    .map((d) => d.trim().toLowerCase())
+    .filter((d) => d === 'brandweer' || d === 'ambulance' || d === 'politie' || d === 'knrm');
+  const uniqueDiscs = Array.from(new Set(discList)).sort();
+  const useExtraDiscFeeds = uniqueDiscs.length >= 1 && uniqueDiscs.length <= 2;
+
+  const cacheKey = `__combined__|${citySlug}|${useExtraDiscFeeds ? uniqueDiscs.join(',') : ''}`;
+  const cached = rssCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { status: 200, body: cached.data as Record<string, unknown> };
   }
 
-  const sources = ['all', 'sirenes', 'p2000alarm'] as const;
+  const feedsToFetch: Array<{
+    key: string;
+    url: string;
+    sourceName: string;
+    defaultDiscipline?: string;
+    multiFormat?: boolean;
+  }> = [
+    { key: 'all', ...ALLOWED_FEEDS.all },
+    { key: 'sirenes', ...ALLOWED_FEEDS.sirenes },
+  ];
+
+  if (useExtraDiscFeeds) {
+    for (const d of uniqueDiscs) {
+      if (ALLOWED_FEEDS[d]) {
+        feedsToFetch.push({ key: d, ...ALLOWED_FEEDS[d] });
+      }
+    }
+  }
+
+  if (citySlug) {
+    feedsToFetch.push({
+      key: `city:${citySlug}`,
+      url: `https://alarmeringen.nl/feeds/city/${citySlug}.rss`,
+      sourceName: `Alarmeringen.nl (${opts?.city?.trim()})`,
+      multiFormat: true,
+    });
+  }
+
   const results = await Promise.allSettled(
-    sources.map(async (key) => {
-      const feed = ALLOWED_FEEDS[key];
+    feedsToFetch.map(async (feed) => {
       const { items, offlineReason } = await fetchFeedAuto(feed);
-      return { key, sourceName: feed.sourceName, items, offlineReason };
+      return { feed, items, offlineReason };
     })
   );
 
-  const merged: ParsedIncident[] = [];
-  const seen = new Set<string>();
+  const rawMerged: ParsedIncident[] = [];
   const activeSources: string[] = [];
   const errors: string[] = [];
   const sourceStatuses: SourceStatus[] = [];
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
-    const key = sources[i];
-    const feed = ALLOWED_FEEDS[key];
+    const feed = feedsToFetch[i];
     if (r.status === 'fulfilled') {
       if (r.value.items.length > 0) {
-        activeSources.push(r.value.sourceName);
+        if (!activeSources.includes(feed.sourceName)) {
+          activeSources.push(feed.sourceName);
+        }
         sourceStatuses.push({
-          source: key,
+          source: feed.key,
           sourceName: feed.sourceName,
           ok: true,
           count: r.value.items.length,
         });
+        rawMerged.push(...r.value.items);
       } else {
+        const msg = r.value.offlineReason || 'Geen meldingen ontvangen';
         sourceStatuses.push({
-          source: key,
+          source: feed.key,
           sourceName: feed.sourceName,
           ok: false,
           count: 0,
-          message: r.value.offlineReason || 'Geen meldingen ontvangen',
+          message: msg,
         });
-        if (r.value.offlineReason) {
-          errors.push(`${feed.sourceName}: ${r.value.offlineReason}`);
-        }
-      }
-      for (const item of r.value.items) {
-        const dedupKey = `${item.discipline}|${item.city.toLowerCase()}|${item.title.toLowerCase().slice(0, 48)}|${Math.floor(item.incidentTimestampMillis / 120_000)}`;
-        if (!seen.has(dedupKey)) {
-          seen.add(dedupKey);
-          merged.push(item);
-        }
+        if (r.value.offlineReason) errors.push(`${feed.sourceName}: ${r.value.offlineReason}`);
       }
     } else {
       const msg = r.reason instanceof Error ? r.reason.message : 'Bron onbereikbaar';
       sourceStatuses.push({
-        source: key,
+        source: feed.key,
         sourceName: feed.sourceName,
         ok: false,
         count: 0,
@@ -856,16 +1080,16 @@ export async function fetchRssCombined(): Promise<{
     }
   }
 
-  merged.sort((a, b) => b.incidentTimestampMillis - a.incidentTimestampMillis);
+  const deduped = sDeduplicate(rawMerged).slice(0, 200);
   const payload = {
     fetchedAt: Date.now(),
     activeSources,
     sourceStatuses,
     errors,
-    items: merged.slice(0, 150),
+    items: deduped,
   };
-  if (merged.length > 0) {
-    rssCache.set('__combined__', { data: payload, expiresAt: Date.now() + RSS_TTL_MS });
+  if (deduped.length > 0) {
+    rssCache.set(cacheKey, { data: payload, expiresAt: Date.now() + RSS_TTL_MS });
   }
   return { status: 200, body: payload };
 }

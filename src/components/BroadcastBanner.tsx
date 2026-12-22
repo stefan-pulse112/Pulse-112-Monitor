@@ -4,6 +4,8 @@ import { AdminBroadcast } from '../types/pulse';
 interface BroadcastBannerProps {
   broadcast: AdminBroadcast;
   onDismiss: () => void;
+  sourceLabel?: string;
+  detailLine?: string;
 }
 
 const PRIORITY_META = {
@@ -24,7 +26,12 @@ const PRIORITY_META = {
   },
 } as const;
 
-export function BroadcastBanner({ broadcast, onDismiss }: BroadcastBannerProps) {
+export function BroadcastBanner({
+  broadcast,
+  onDismiss,
+  sourceLabel = 'Pulse 112 Beheer',
+  detailLine,
+}: BroadcastBannerProps) {
   const meta = PRIORITY_META[broadcast.priority] || PRIORITY_META.INFO;
   const Icon = meta.Icon;
   const timeStr = broadcast.createdAt
@@ -54,11 +61,11 @@ export function BroadcastBanner({ broadcast, onDismiss }: BroadcastBannerProps) 
           <div className="flex items-center gap-1.5 text-[11px] font-bold">
             <span style={{ color: meta.color }}>{meta.label}</span>
             <span className="p112-text-muted" aria-hidden="true">·</span>
-            <span className="p112-text-muted font-medium">Pulse 112 Beheer</span>
+            <span className="p112-text-muted font-medium truncate">{sourceLabel}</span>
             {timeStr && (
               <>
                 <span className="p112-text-muted" aria-hidden="true">·</span>
-                <span className="p112-text-muted font-mono-data font-normal">{timeStr}</span>
+                <span className="p112-text-muted font-mono-data font-normal shrink-0">{timeStr}</span>
               </>
             )}
           </div>
@@ -68,6 +75,11 @@ export function BroadcastBanner({ broadcast, onDismiss }: BroadcastBannerProps) 
           <p className="text-xs p112-text-muted leading-relaxed mt-0.5 whitespace-pre-wrap break-words">
             {broadcast.message}
           </p>
+          {detailLine && (
+            <p className="text-[11px] p112-text-muted leading-snug mt-1 pt-1 border-t p112-border break-words">
+              {detailLine}
+            </p>
+          )}
         </div>
         <button
           type="button"

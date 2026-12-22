@@ -205,7 +205,7 @@ export function MonitorView({
           )}
         </div>
 
-        {/* Honest source offline status lines (e.g. JS-shell feeds like p2000alarm.nl) */}
+        {/* Honest source offline status lines (e.g. JS-shell feeds without open RSS/JSON) */}
         {sourceStatuses.filter((s) => !s.ok && s.message).length > 0 && (
           <div className="space-y-1">
             {sourceStatuses
@@ -264,7 +264,7 @@ export function MonitorView({
             {loading && incidents.length === 0 ? (
               <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
                 <p className="text-sm font-semibold p112-text">Live P2000-meldingen laden…</p>
-                <p className="text-xs p112-text-muted mt-1">Verbinding maken met Alarmeringen.nl, Sirenes.app & p2000alarm.nl</p>
+                <p className="text-xs p112-text-muted mt-1">Verbinding maken met Alarmeringen.nl & Sirenes.app</p>
               </div>
             ) : incidents.length === 0 ? (
               <div className="p112-surface border p112-border rounded-2xl p-8 text-center">
@@ -312,9 +312,19 @@ export function MonitorView({
                           {formatRelativeNl(inc.incidentTimestampMillis, nowMillis)}
                         </span>
                       </div>
-                      <span className="font-mono-data text-[11px] p112-text-muted shrink-0">
-                        {inc.timeDisplay}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {inc.sources && inc.sources.length > 1 && (
+                          <span
+                            className="text-[10px] font-medium p112-text-muted whitespace-nowrap"
+                            title={`Samengevoegd uit: ${inc.sources.join(', ')}`}
+                          >
+                            {inc.sources.length} bronnen
+                          </span>
+                        )}
+                        <span className="font-mono-data text-[11px] p112-text-muted">
+                          {inc.timeDisplay}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Original feed title as main headline */}

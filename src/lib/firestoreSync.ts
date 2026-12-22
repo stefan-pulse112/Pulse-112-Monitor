@@ -4,15 +4,14 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  increment,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   AdminBroadcast,
@@ -575,68 +574,67 @@ export async function redeemInviteCodeFs(
   ).slice(0, 120);
 
   try {
-    // allow create on beta_access only succeeds when no doc exists yet
-    const existingAccessSnap = await getDoc(accessRef);
-    if (existingAccessSnap.exists()) {
-      const existingStatus = String(existingAccessSnap.data().status || '');
-      if (existingStatus === 'active') {
-        return;
+    await runTransaction(db, async (tx) => {
+      // allow create on beta_access only succeeds when no doc exists yet
+      const existingAccessSnap = await tx.get(accessRef);
+      if (existingAccessSnap.exists()) {
+        const existingStatus = String(existingAccessSnap.data().status || '');
+        if (existingStatus === 'active') return;
+        throw new Error(
+          'Je account heeft al een bestaand (ingetrokken) beta-profiel. Vraag een beheerder om je status weer op Actief te zetten.'
+        );
       }
-      throw new Error(
-        'Je account heeft al een bestaand (ingetrokken) beta-profiel. Vraag een beheerder om je status weer op Actief te zetten.'
-      );
-    }
 
-    const inviteSnap = await getDoc(inviteRef);
-    if (!inviteSnap.exists()) {
-      throw new Error('Deze uitnodigingscode bestaat niet.');
-    }
-    const inv = inviteSnap.data();
-    if (inv.active !== true) {
-      throw new Error('Deze uitnodigingscode is gepauzeerd.');
-    }
-    const expires =
-      typeof inv.expiresAtMillis === 'number' && Number.isFinite(inv.expiresAtMillis)
-        ? inv.expiresAtMillis
-        : 0;
-    if (expires > 0 && Date.now() > expires) {
-      throw new Error('Deze uitnodigingscode is verlopen.');
-    }
-    const usedCount = typeof inv.usedCount === 'number' ? inv.usedCount : 0;
-    const maxUses = typeof inv.maxUses === 'number' ? inv.maxUses : 1;
-    if (usedCount >= maxUses) {
-      throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
-    }
+      const inviteSnap = await tx.get(inviteRef);
+      if (!inviteSnap.exists()) {
+        throw new Error('Deze uitnodigingscode bestaat niet.');
+      }
+      const inv = inviteSnap.data();
+      if (inv.active !== true) {
+        throw new Error('Deze uitnodigingscode is gepauzeerd.');
+      }
+      const expires =
+        typeof inv.expiresAtMillis === 'number' && Number.isFinite(inv.expiresAtMillis)
+          ? Math.trunc(inv.expiresAtMillis)
+          : 0;
+      if (expires > 0 && Date.now() > expires) {
+        throw new Error('Deze uitnodigingscode is verlopen.');
+      }
+      const usedCount = typeof inv.usedCount === 'number' ? Math.trunc(inv.usedCount) : 0;
+      const maxUses = typeof inv.maxUses === 'number' ? Math.trunc(inv.maxUses) : 1;
+      if (usedCount >= maxUses) {
+        throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
+      }
 
-    const adminEmails = Array.isArray(inv.adminEmails)
-      ? inv.adminEmails
-          .map((e) => String(e).trim().toLowerCase())
-          .filter(Boolean)
-          .slice(0, 20)
-      : [];
+      const adminEmails = Array.isArray(inv.adminEmails)
+        ? inv.adminEmails
+            .map((e) => String(e).trim().toLowerCase())
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
 
-    const batch = writeBatch(db);
-    // Only touch ['usedCount', 'updatedAt'] per Android firestore.rules
-    batch.update(inviteRef, {
-      usedCount: increment(1),
-      updatedAt: serverTimestamp(),
+      // Exact 12 fields required by isValidBetaAccess() (hasAll & hasOnly)
+      tx.set(accessRef, {
+        userId: user.uid,
+        email: (user.email || '').trim().toLowerCase().slice(0, 200),
+        displayName: (user.displayName || user.email || 'Tester').trim().slice(0, 120),
+        inviteCode: code,
+        status: 'active',
+        appVersionName: APP_VERSION_NAME.slice(0, 32),
+        appVersionCode: Math.max(1, Math.min(1000000, Math.trunc(APP_VERSION_CODE) || 1)),
+        deviceModel,
+        lastRegion: (lastRegion || 'Nederland').trim().slice(0, 120),
+        adminEmails,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // Only touch ['usedCount', 'updatedAt'] per Android firestore.rules
+      tx.update(inviteRef, {
+        usedCount: usedCount + 1,
+        updatedAt: serverTimestamp(),
+      });
     });
-    // Exact 12 fields required by isValidBetaAccess() (hasAll & hasOnly)
-    batch.set(accessRef, {
-      userId: user.uid,
-      email: (user.email || '').trim().toLowerCase().slice(0, 200),
-      displayName: (user.displayName || user.email || 'Tester').trim().slice(0, 120),
-      inviteCode: code,
-      status: 'active',
-      appVersionName: APP_VERSION_NAME.slice(0, 32),
-      appVersionCode: Math.max(1, Math.min(1000000, Math.trunc(APP_VERSION_CODE) || 1)),
-      deviceModel,
-      lastRegion: (lastRegion || 'Nederland').trim().slice(0, 120),
-      adminEmails,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
   } catch (err) {
     const fbCode =
       typeof err === 'object' && err !== null && 'code' in err
@@ -654,6 +652,26 @@ export async function redeemInviteCodeFs(
     if (err instanceof Error) throw err;
     throw new Error('Code controleren mislukt. Probeer het opnieuw.');
   }
+}
+
+export async function syncActiveBetaAccessProfileFs(
+  user: { uid: string; email: string | null; displayName: string | null },
+  lastRegion: string
+): Promise<void> {
+  const deviceModel = (/iphone|ipad|ipod/i.test(navigator.userAgent)
+    ? 'iPhone Safari PWA'
+    : 'Web PWA'
+  ).slice(0, 120);
+  // Active user update may only change these 7 keys (userId, inviteCode, createdAt unchanged)
+  await updateDoc(doc(db, 'beta_access', user.uid), {
+    email: (user.email || '').trim().toLowerCase().slice(0, 200),
+    displayName: (user.displayName || user.email || 'Tester').trim().slice(0, 120),
+    appVersionName: APP_VERSION_NAME.slice(0, 32),
+    appVersionCode: Math.max(1, Math.min(1000000, Math.trunc(APP_VERSION_CODE) || 1)),
+    deviceModel,
+    lastRegion: (lastRegion || 'Nederland').trim().slice(0, 120),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 // ==========================================

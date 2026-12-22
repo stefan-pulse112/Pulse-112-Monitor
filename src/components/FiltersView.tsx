@@ -16,7 +16,6 @@ const FEED_OPTIONS: Array<{ id: FilterState['feedSource']; label: string }> = [
   { id: 'combined', label: 'Gecombineerd (Aanbevolen)' },
   { id: 'all', label: 'Alarmeringen.nl — Alle' },
   { id: 'sirenes', label: 'Sirenes.app — RSS' },
-  { id: 'p2000alarm', label: 'p2000alarm.nl — Monitor' },
   { id: 'brandweer', label: 'Alarmeringen.nl — Brandweer' },
   { id: 'ambulance', label: 'Alarmeringen.nl — Ambulance' },
   { id: 'politie', label: 'Alarmeringen.nl — Politie' },

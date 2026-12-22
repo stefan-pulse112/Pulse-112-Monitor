@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   Bell,
+  BellOff,
   Bookmark,
   BookmarkCheck,
   MapPin,
@@ -9,8 +10,11 @@ import {
   Radar,
   RefreshCw,
   Route as RouteIcon,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
-import { AirSupportAircraft, AirSupportPrefs, Incident } from '../types/pulse';
+import { AirSupportAircraft, AirSupportPrefs, Incident, PushPrefs } from '../types/pulse';
 import {
   DISCIPLINE_META,
   formatRelativeNl,
@@ -35,6 +39,9 @@ interface AirSupportViewProps {
   aircraftError: string | null;
   lastAircraftAt: number | null;
   onRefreshAircraft: () => void;
+  pushPrefs: PushPrefs;
+  onTogglePushEnabled: () => void;
+  onTogglePushSound: () => void;
   prefs: AirSupportPrefs;
   onToggleDepartureAlerts: () => void;
   onToggleProximityAlerts: () => void;
@@ -64,6 +71,9 @@ export function AirSupportView({
   aircraftError,
   lastAircraftAt,
   onRefreshAircraft,
+  pushPrefs,
+  onTogglePushEnabled,
+  onTogglePushSound,
   prefs,
   onToggleDepartureAlerts,
   onToggleProximityAlerts,
@@ -78,6 +88,20 @@ export function AirSupportView({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+
+  const activeAirSwitches =
+    (prefs.departureAlerts ? 1 : 0) + (prefs.proximityAlerts ? 1 : 0);
+  const effectiveAirCount = pushPrefs.enabled ? activeAirSwitches : 0;
+
+  useEffect(() => {
+    if (!pushModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPushModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pushModalOpen]);
 
   const nowMillis = useMemo(() => Date.now(), [incidents, lastAircraftAt]);
 
@@ -278,6 +302,33 @@ export function AirSupportView({
           </span>
           <button
             type="button"
+            onClick={() => setPushModalOpen(true)}
+            aria-label={
+              !pushPrefs.enabled
+                ? 'Luchtsteun pushmeldingen (uitgeschakeld)'
+                : `Luchtsteun pushmeldingen (${effectiveAirCount} actief)`
+            }
+            className="relative w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.95] transition-transform"
+          >
+            {pushPrefs.enabled ? (
+              <Bell className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <BellOff className="w-4 h-4 p112-text-muted" aria-hidden="true" />
+            )}
+            <span
+              className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold font-mono-data flex items-center justify-center ${
+                !pushPrefs.enabled
+                  ? 'p112-surface border p112-border p112-text-muted'
+                  : effectiveAirCount > 0
+                    ? 'p112-primary-bg'
+                    : 'p112-surface border p112-border p112-text-muted'
+              }`}
+            >
+              {effectiveAirCount}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={onRefreshAircraft}
             disabled={loadingAircraft}
             aria-label="Luchtsteun radar vernieuwen"
@@ -354,83 +405,37 @@ export function AirSupportView({
           </section>
         )}
 
-        {/* Notification Toggles (persisted in localStorage) */}
-        <section className="p112-surface border p112-border rounded-2xl p-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Bell className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold p112-text">Vertrekmeldingen</p>
-                <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
-                  Melding zodra een toestel opstijgt of bij een nieuwe Lifeliner / MMT / Zulu P2000-melding.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={prefs.departureAlerts}
-              onClick={onToggleDepartureAlerts}
-              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${
-                prefs.departureAlerts
-                  ? 'p112-primary-bg'
-                  : 'p112-surface-variant border p112-border'
-              }`}
-            >
-              <span
-                className={`block w-5 h-5 rounded-full transition-transform ${
-                  prefs.departureAlerts
-                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
-                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
-                }`}
-              />
-            </button>
-          </div>
-
-          <div className="flex items-start justify-between gap-3 pt-3 md:pt-0 border-t md:border-t-0 p112-border">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Radar className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold p112-text">5 km nabijheidsmelding</p>
-                <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
-                  Tekent een 5 km cirkel rond je locatie en waarschuwt (max. 1x per 15 min per toestel).
-                </p>
-                {locationError && (
-                  <p className="text-[11px] mt-1" style={{ color: 'var(--p112-prio1)' }}>
-                    {locationError}
-                  </p>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={prefs.proximityAlerts}
-              onClick={onToggleProximityAlerts}
-              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${
-                prefs.proximityAlerts
-                  ? 'p112-primary-bg'
-                  : 'p112-surface-variant border p112-border'
-              }`}
-            >
-              <span
-                className={`block w-5 h-5 rounded-full transition-transform ${
-                  prefs.proximityAlerts
-                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
-                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
-                }`}
-              />
-            </button>
-          </div>
-        </section>
-
         {/* Air Support P2000 Alerts (exact same card UI as Monitor) */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <h2 className="font-semibold p112-text">
-              Actuele Luchtsteun-meldingen
-            </h2>
-            <span className="font-mono-data text-[11px] p112-text-muted">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="font-semibold p112-text truncate">
+                Actuele Luchtsteun-meldingen
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPushModalOpen(true)}
+                className={`shrink-0 h-6 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors whitespace-nowrap ${
+                  !pushPrefs.enabled
+                    ? 'p112-surface-variant p112-border p112-text-muted'
+                    : effectiveAirCount > 0
+                      ? 'p112-primary-bg border-transparent'
+                      : 'p112-surface p112-border p112-text-muted'
+                }`}
+              >
+                {pushPrefs.enabled ? (
+                  <Bell className="w-3 h-3" aria-hidden="true" />
+                ) : (
+                  <BellOff className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>
+                  {!pushPrefs.enabled
+                    ? 'Push uit'
+                    : `Push (${effectiveAirCount})`}
+                </span>
+              </button>
+            </div>
+            <span className="font-mono-data text-[11px] p112-text-muted shrink-0">
               {incidents.length} meldingen
             </span>
           </div>
@@ -563,6 +568,199 @@ export function AirSupportView({
           )}
         </section>
       </div>
+
+      {/* Compact Luchtsteun Push Filters Modal */}
+      {pushModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setPushModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="air-push-modal-title"
+            className="w-full sm:max-w-md p112-surface border p112-border rounded-t-3xl sm:rounded-2xl p-5 space-y-4 shadow-2xl pb-safe"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 id="air-push-modal-title" className="text-sm font-bold p112-text">
+                  Luchtsteun-meldingen
+                </h3>
+                <p className="text-[11px] p112-text-muted mt-0.5">
+                  Beheer algemene pushmeldingen en radarfilters.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushModalOpen(false)}
+                aria-label="Sluiten"
+                className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              {/* 1. Master Pushmeldingen */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {pushPrefs.enabled ? (
+                    <Bell className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  ) : (
+                    <BellOff className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold p112-text">Pushmeldingen</p>
+                    <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                      Algemene hoofdschakelaar voor alle meldingen en banners.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.enabled}
+                  aria-label="Pushmeldingen aan of uit"
+                  onClick={onTogglePushEnabled}
+                  className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${
+                    pushPrefs.enabled
+                      ? 'p112-primary-bg'
+                      : 'p112-surface-variant border p112-border'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full transition-transform ${
+                      pushPrefs.enabled
+                        ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                        : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* 2. Vertrekmeldingen */}
+              <div className="flex items-start justify-between gap-3 pt-3 border-t p112-border">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Bell className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold p112-text">Vertrekmeldingen</p>
+                    <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                      Melding zodra een helikopter opstijgt of bij een Lifeliner / MMT / Zulu P2000-melding.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.departureAlerts}
+                  aria-label="Vertrekmeldingen aan of uit"
+                  disabled={!pushPrefs.enabled}
+                  onClick={onToggleDepartureAlerts}
+                  className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-45 ${
+                    prefs.departureAlerts && pushPrefs.enabled
+                      ? 'p112-primary-bg'
+                      : 'p112-surface-variant border p112-border'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full transition-transform ${
+                      prefs.departureAlerts && pushPrefs.enabled
+                        ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                        : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* 3. 5 km nabijheidsmelding */}
+              <div className="flex items-start justify-between gap-3 pt-3 border-t p112-border">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Radar className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold p112-text">5 km nabijheidsmelding</p>
+                    <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                      Tekent een 5 km cirkel rond je locatie (max. 1x per 15 min per toestel).
+                    </p>
+                    {locationError && (
+                      <p className="text-[11px] mt-1" style={{ color: 'var(--p112-prio1)' }}>
+                        {locationError}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.proximityAlerts}
+                  aria-label="5 km nabijheidsmelding aan of uit"
+                  disabled={!pushPrefs.enabled}
+                  onClick={onToggleProximityAlerts}
+                  className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-45 ${
+                    prefs.proximityAlerts && pushPrefs.enabled
+                      ? 'p112-primary-bg'
+                      : 'p112-surface-variant border p112-border'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full transition-transform ${
+                      prefs.proximityAlerts && pushPrefs.enabled
+                        ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                        : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* 4. Geluid */}
+              <div className="flex items-start justify-between gap-3 pt-3 border-t p112-border">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {pushPrefs.sound ? (
+                    <Volume2 className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold p112-text">Geluid</p>
+                    <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                      Subtiel meldingsgeluid bij nieuwe live meldingen.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.sound}
+                  aria-label="Geluid bij melding aan of uit"
+                  disabled={!pushPrefs.enabled}
+                  onClick={onTogglePushSound}
+                  className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-45 ${
+                    pushPrefs.sound && pushPrefs.enabled
+                      ? 'p112-primary-bg'
+                      : 'p112-surface-variant border p112-border'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full transition-transform ${
+                      pushPrefs.sound && pushPrefs.enabled
+                        ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                        : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPushModalOpen(false)}
+              className="w-full min-h-[42px] rounded-xl p112-primary-bg text-xs font-semibold"
+            >
+              Gereed
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -8,6 +8,8 @@ import {
   ChangelogEntry,
   FavoriteItem,
   FilterState,
+  Incident,
+  PushPrefs,
   ThemeMode,
 } from '../types/pulse';
 
@@ -28,6 +30,8 @@ const KEYS = {
   installBannerDismissed: 'p112_install_banner_dismissed',
   adminMode: 'p112_admin_mode',
   airSupportPrefs: 'p112_air_support_prefs_v1',
+  pushPrefs: 'p112_push_prefs_v1',
+  history48h: 'p112_history_48h_v1',
   lastSeenBroadcastId: 'p112_last_seen_broadcast_id',
 } as const;
 
@@ -174,6 +178,9 @@ export const storage = {
       : DEFAULT_FILTERS.disciplines;
     merged.disciplines =
       cleanedDisciplines.length > 0 ? cleanedDisciplines : DEFAULT_FILTERS.disciplines;
+    if ((merged.feedSource as string) === 'p2000alarm') {
+      merged.feedSource = 'combined';
+    }
     return merged;
   },
   saveFilters(filters: FilterState): void {
@@ -260,5 +267,23 @@ export const storage = {
     } catch {
       // Storage unavailable
     }
+  },
+
+  getPushPrefs(): PushPrefs {
+    return readJson<PushPrefs>(KEYS.pushPrefs, {
+      enabled: true,
+      sound: true,
+    });
+  },
+  savePushPrefs(prefs: PushPrefs): void {
+    writeJson(KEYS.pushPrefs, prefs);
+  },
+
+  getHistory48h(): Incident[] {
+    const raw = readJson<Incident[]>(KEYS.history48h, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+  saveHistory48h(items: Incident[]): void {
+    writeJson(KEYS.history48h, items.slice(0, 1500));
   },
 };

@@ -14,11 +14,13 @@ import {
   FilterState,
   Incident,
   NavTab,
+  PushPrefs,
   SourceStatus,
   ThemeMode,
 } from './types/pulse';
 import { PRIMARY_ADMIN_EMAIL, storage } from './lib/storage';
-import { haversineKm, isAirSupport, resolveApproxCoords } from './lib/geo';
+import { displayAddress, haversineKm, isAirSupport, resolveApproxCoords } from './lib/geo';
+import { pruneAndMergeHistory } from './lib/dedup';
 import {
   auth,
   getFriendlyAuthErrorNl,
@@ -49,6 +51,7 @@ import {
   subscribeFavorites,
   subscribeMyBetaAccess,
   subscribePublishedChangelog,
+  syncActiveBetaAccessProfileFs,
   toggleBetaInviteFs,
   updateBetaAccessStatusFs,
   updateFavoriteNoteFs,
@@ -84,6 +87,89 @@ const DEFAULT_CONFIG: AppConfigGlobal = {
   updatedAt: 0,
 };
 
+interface AlertToast {
+  title: string;
+  body: string;
+  detailLine?: string;
+  sourceLabel: string;
+  priority: AdminBroadcast['priority'];
+}
+
+function getIncidentDestination(inc: Incident): string {
+  const addr = displayAddress(inc);
+  if (addr && addr !== 'Adres onbekend') return addr;
+  if (inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())) {
+    return inc.city;
+  }
+  if (inc.region && inc.region !== 'Nederland') return inc.region;
+  return '';
+}
+
+function formatP2000Notification(inc: Incident): {
+  title: string;
+  body: string;
+  detailLine?: string;
+} {
+  const title = (inc.title || inc.rawMessage || inc.readableSummary || 'P2000 melding').trim();
+  const body = `📍 ${displayAddress(inc)}`;
+  const detailParts: string[] = [];
+  if (inc.callSigns && inc.callSigns.length > 0) {
+    detailParts.push(`Eenheden: ${inc.callSigns.join(', ')}`);
+  }
+  if (inc.municipality && inc.municipality.trim().toLowerCase() !== inc.city.trim().toLowerCase()) {
+    detailParts.push(`Post: ${inc.municipality}`);
+  } else if (inc.region && inc.region !== 'Nederland') {
+    detailParts.push(`Post: ${inc.region}`);
+  }
+  const rawClean = (inc.rawMessage || '').trim();
+  if (rawClean && rawClean.toLowerCase() !== title.toLowerCase()) {
+    detailParts.push(rawClean);
+  }
+  return {
+    title,
+    body,
+    detailLine: detailParts.length > 0 ? detailParts.join(' · ') : undefined,
+  };
+}
+
+function incidentMatchesFilters(inc: Incident, filters: FilterState): boolean {
+  if (!filters.disciplines.includes(inc.discipline) && inc.discipline !== 'OVERIG') {
+    return false;
+  }
+  if (!filters.priorities.includes(inc.priority)) {
+    return false;
+  }
+  if (filters.province && inc.province !== filters.province) {
+    return false;
+  }
+  if (filters.region && inc.region !== filters.region) {
+    return false;
+  }
+  const cityLower = filters.city.trim().toLowerCase();
+  if (cityLower && !`${inc.city} ${inc.readableSummary} ${inc.street}`.toLowerCase().includes(cityLower)) {
+    return false;
+  }
+  const capTokens = filters.capcodeQuery
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (capTokens.length > 0 && !capTokens.some((tok) => inc.capcodes.some((c) => c.includes(tok)))) {
+    return false;
+  }
+  const searchLower = filters.searchQuery.trim().toLowerCase();
+  if (searchLower) {
+    const hay = `${inc.title} ${inc.readableSummary} ${inc.rawMessage} ${inc.street} ${inc.city} ${inc.region} ${inc.capcodes.join(' ')} ${inc.callSigns.join(' ')}`.toLowerCase();
+    if (!hay.includes(searchLower)) return false;
+  }
+  if (filters.radiusKm > 0) {
+    const coords = resolveApproxCoords(inc);
+    if (!coords) return false;
+    const dist = haversineKm(filters.centerLat, filters.centerLon, coords[0], coords[1]);
+    if (dist > filters.radiusKm) return false;
+  }
+  return true;
+}
+
 export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => storage.getTheme());
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(storage.getTheme()));
@@ -100,15 +186,23 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [myAccess, setMyAccess] = useState<BetaAccessRecord | null>(null);
 
-  // Live RSS Feed state
-  const [incidents, setIncidents] = useState<Incident[]>([]);
+  // Live RSS Feed state (seeded immediately from 48-hour history cache)
+  const initialHistoryRef = useRef<Incident[] | null>(null);
+  if (initialHistoryRef.current === null) {
+    initialHistoryRef.current = pruneAndMergeHistory([], storage.getHistory48h());
+  }
+  const [incidents, setIncidents] = useState<Incident[]>(initialHistoryRef.current);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [activeSources, setActiveSources] = useState<string[]>([]);
   const [sourceStatuses, setSourceStatuses] = useState<SourceStatus[]>([]);
 
-  // Air Support (ADS-B + notifications) state
+  // Master Push Notification preferences & Air Support state
+  const [pushPrefs, setPushPrefs] = useState<PushPrefs>(() => storage.getPushPrefs());
+  const pushPrefsRef = useRef<PushPrefs>(pushPrefs);
+  pushPrefsRef.current = pushPrefs;
+
   const [airPrefs, setAirPrefs] = useState<AirSupportPrefs>(() => storage.getAirSupportPrefs());
   const [aircraft, setAircraft] = useState<AirSupportAircraft[]>([]);
   const [tracks, setTracks] = useState<Record<string, [number, number][]>>({});
@@ -118,15 +212,22 @@ export default function App() {
   const [lastAircraftAt, setLastAircraftAt] = useState<number | null>(null);
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
-  const [airToast, setAirToast] = useState<{ title: string; body: string } | null>(null);
+  const [airToast, setAirToast] = useState<AlertToast | null>(null);
 
   const prevAircraftOnGroundRef = useRef<Map<string, boolean>>(new Map());
-  const seenAirIncidentIdsRef = useRef<Set<string> | null>(null);
+  // Seed seen IDs from the 48h history cache so cached alerts never re-notify
+  const seenAlertIdsRef = useRef<Set<string>>(
+    new Set(initialHistoryRef.current.map((i) => i.incidentId))
+  );
+  const hasSeededFeedRef = useRef<boolean>(initialHistoryRef.current.length > 0);
   const proximityCooldownRef = useRef<Map<string, number>>(new Map());
   const airToastTimerRef = useRef<number | null>(null);
+  const profileSyncedUidRef = useRef<string | null>(null);
 
   // Filters stored locally on device
   const [filters, setFilters] = useState<FilterState>(() => storage.getFilters());
+  const filtersRef = useRef<FilterState>(filters);
+  filtersRef.current = filters;
 
   // Firestore-synced state
   const [favorites, setFavorites] = useState<FavoriteItem[]>(() => storage.getFavorites());
@@ -139,30 +240,91 @@ export default function App() {
   const [config, setConfig] = useState<AppConfigGlobal>(DEFAULT_CONFIG);
   const [admins, setAdmins] = useState<AdminDirectoryEntry[]>([]);
 
-  const showBrowserNotification = useCallback((title: string, body: string, tag: string) => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    if (Notification.permission !== 'granted') return;
+  const playAlertSound = useCallback(() => {
+    if (!pushPrefsRef.current.enabled || !pushPrefsRef.current.sound) return;
     try {
-      new Notification(title, {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag,
-      });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(740, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(988, ctx.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.24);
+      osc.onended = () => {
+        void ctx.close().catch(() => {});
+      };
     } catch {
-      // Ignore platforms blocking constructor notifications outside SW
+      // Ignore autoplay-blocked audio contexts
     }
   }, []);
 
-  const triggerAirAlert = useCallback(
+  const showBrowserNotification = useCallback(
     (title: string, body: string, tag: string) => {
-      setAirToast({ title, body });
+      if (!pushPrefsRef.current.enabled) return;
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission !== 'granted') return;
+      try {
+        new Notification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag,
+        });
+      } catch {
+        // Ignore platforms blocking constructor notifications outside SW
+      }
+    },
+    []
+  );
+
+  const triggerAlertToast = useCallback(
+    (
+      title: string,
+      body: string,
+      tag: string,
+      options?: {
+        detailLine?: string;
+        sourceLabel?: string;
+        priority?: AdminBroadcast['priority'];
+      }
+    ) => {
+      if (!pushPrefsRef.current.enabled) return;
+      setAirToast({
+        title,
+        body,
+        detailLine: options?.detailLine,
+        sourceLabel: options?.sourceLabel || 'Luchtsteun Radar',
+        priority: options?.priority || 'IMPORTANT',
+      });
       if (airToastTimerRef.current) window.clearTimeout(airToastTimerRef.current);
       airToastTimerRef.current = window.setTimeout(() => setAirToast(null), 9000);
-      showBrowserNotification(title, body, tag);
+      playAlertSound();
+      const browserBody = options?.detailLine ? `${body}\n${options.detailLine}` : body;
+      showBrowserNotification(title, browserBody, tag);
     },
-    [showBrowserNotification]
+    [playAlertSound, showBrowserNotification]
   );
+
+  // Clear banners immediately when master push switch is turned off
+  useEffect(() => {
+    if (!pushPrefs.enabled) {
+      setActiveBroadcast(null);
+      setAirToast(null);
+      if (airToastTimerRef.current) {
+        window.clearTimeout(airToastTimerRef.current);
+        airToastTimerRef.current = null;
+      }
+    }
+  }, [pushPrefs.enabled]);
 
   // Boot Firestore connection check once
   useEffect(() => {
@@ -198,7 +360,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Subscribe to app_config/global, changelog_updates & admin_broadcasts once signed in
+  // Subscribe to app_config/global & changelog_updates once signed in
   useEffect(() => {
     if (!authReady || !user) return;
     const unsubCfg = subscribeAppConfig(
@@ -209,20 +371,33 @@ export default function App() {
       (entries) => setChangelog(entries),
       () => {}
     );
+    return () => {
+      unsubCfg();
+      unsubChangelog();
+    };
+  }, [authReady, user]);
+
+  // Subscribe to admin_broadcasts only when push is enabled (or admin is managing Push tab)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const needAdminList = isAdmin && activeTab === 'beheer';
+    if (!pushPrefs.enabled && !needAdminList) return;
+
     const unsubBroadcasts = subscribeAdminBroadcasts(
       (items) => {
         setBroadcasts(items);
-        if (items.length === 0) return;
+        if (!pushPrefsRef.current.enabled || items.length === 0) return;
         const newest = items[0];
         const lastSeen = storage.getLastSeenBroadcastId();
         if (!lastSeen) {
-          // Very first load: silently record newest ID so users are not spammed
           storage.setLastSeenBroadcastId(newest.id);
           return;
         }
         if (newest.id !== lastSeen) {
           storage.setLastSeenBroadcastId(newest.id);
+          if (!pushPrefsRef.current.enabled) return;
           setActiveBroadcast(newest);
+          playAlertSound();
           showBrowserNotification(
             newest.priority === 'URGENT' ? `URGENT: ${newest.title}` : newest.title,
             newest.message,
@@ -232,12 +407,8 @@ export default function App() {
       },
       () => {}
     );
-    return () => {
-      unsubCfg();
-      unsubChangelog();
-      unsubBroadcasts();
-    };
-  }, [authReady, user, showBrowserNotification]);
+    return unsubBroadcasts;
+  }, [authReady, user, isAdmin, activeTab, pushPrefs.enabled, playAlertSound, showBrowserNotification]);
 
   // Subscribe to user-scoped favorites & beta_access when signed in
   useEffect(() => {
@@ -322,15 +493,40 @@ export default function App() {
     user && (isAdmin || myAccess?.status === 'active')
   );
 
-  // Fetch live P2000 RSS feed via proxy once user has beta access
+  // Silently refresh active non-admin beta_access profile metadata once per session
+  useEffect(() => {
+    if (!authReady || !user || isAdmin || myAccess?.status !== 'active') return;
+    if (profileSyncedUidRef.current === user.uid) return;
+    profileSyncedUidRef.current = user.uid;
+    void syncActiveBetaAccessProfileFs(user, filtersRef.current.region || 'Nederland').catch(
+      () => {}
+    );
+  }, [authReady, user, isAdmin, myAccess?.status]);
+
+  // Fetch live P2000 RSS feed via proxy once user has beta access, merging into 48h history cache
+  const disciplineKey = useMemo(
+    () => [...filters.disciplines].sort().join(','),
+    [filters.disciplines]
+  );
+
   const fetchFeed = useCallback(async () => {
     if (!hasBetaAccess) return;
     setLoading(true);
     try {
-      const url =
-        filters.feedSource === 'combined'
-          ? '/api/rss/combined'
-          : `/api/rss?source=${encodeURIComponent(filters.feedSource)}`;
+      let url: string;
+      if (filters.feedSource === 'combined') {
+        const params = new URLSearchParams();
+        const cityTrim = filters.city.trim();
+        if (cityTrim) params.set('city', cityTrim);
+        const discList = disciplineKey.split(',').filter(Boolean);
+        if (discList.length >= 1 && discList.length <= 2) {
+          params.set('disciplines', discList.join(',').toLowerCase());
+        }
+        const qs = params.toString();
+        url = qs ? `/api/rss/combined?${qs}` : '/api/rss/combined';
+      } else {
+        url = `/api/rss?source=${encodeURIComponent(filters.feedSource)}`;
+      }
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
@@ -359,29 +555,88 @@ export default function App() {
         setSourceStatuses([]);
       }
 
-      if (Array.isArray(data.items) && data.items.length > 0) {
-        setIncidents(data.items);
+      const incoming = Array.isArray(data.items) ? data.items : [];
+
+      // Always merge & prune 48h cache even when a poll returns empty (never touches Firestore favorites)
+      setIncidents((prev) => {
+        const merged = pruneAndMergeHistory(prev, incoming);
+        storage.saveHistory48h(merged);
+        return merged;
+      });
+
+      // Notify only truly new alerts not already seen in 48h history when master push switch is enabled
+      if (incoming.length > 0) {
+        const seen = seenAlertIdsRef.current;
+        if (!hasSeededFeedRef.current) {
+          hasSeededFeedRef.current = true;
+          for (const inc of incoming) seen.add(inc.incidentId);
+        } else {
+          const freshNew: Incident[] = [];
+          for (const inc of incoming) {
+            if (!seen.has(inc.incidentId)) {
+              seen.add(inc.incidentId);
+              freshNew.push(inc);
+            }
+          }
+          if (pushPrefsRef.current.enabled && freshNew.length > 0) {
+            for (const inc of freshNew.slice(0, 3)) {
+              if (!pushPrefsRef.current.enabled) break;
+              if (isAirSupport(inc)) {
+                if (!airPrefs.departureAlerts) continue;
+                const rawTitle = inc.title || inc.readableSummary;
+                const matchUnit = rawTitle.match(/\b(lifeliner\s?\d|medic\s?01|zulu\s?\d*|mmt)\b/i);
+                const unitLabel = matchUnit ? matchUnit[1] : 'Luchtsteun';
+                const dest = getIncidentDestination(inc);
+                triggerAlertToast(
+                  dest ? `${unitLabel} vertrokken` : `${unitLabel} is opgestegen`,
+                  `📍 ${dest || 'Onbekende bestemming'}`,
+                  `p2000-air-${inc.incidentId}`,
+                  {
+                    detailLine: rawTitle && rawTitle !== unitLabel ? rawTitle : undefined,
+                    sourceLabel: 'Luchtsteun P2000',
+                    priority: 'URGENT',
+                  }
+                );
+              } else {
+                if (!incidentMatchesFilters(inc, filtersRef.current)) continue;
+                const formatted = formatP2000Notification(inc);
+                triggerAlertToast(formatted.title, formatted.body, `p2000-${inc.incidentId}`, {
+                  detailLine: formatted.detailLine,
+                  sourceLabel: 'P2000 Melding',
+                  priority: inc.priority === 1 ? 'URGENT' : 'IMPORTANT',
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (incoming.length > 0) {
         setLastUpdatedAt(data.fetchedAt || Date.now());
         setActiveSources(data.activeSources || (data.sourceName ? [data.sourceName] : []));
         setError(null);
       } else if (data.offline && data.message) {
-        setIncidents([]);
         setLastUpdatedAt(data.fetchedAt || Date.now());
         setActiveSources([]);
         setError(null);
       } else if (data.error) {
         setError(data.error);
       } else {
-        setIncidents([]);
         setLastUpdatedAt(Date.now());
         setError(null);
       }
     } catch {
+      // Still prune stale >48h cache entries even on failed poll
+      setIncidents((prev) => {
+        const pruned = pruneAndMergeHistory(prev, []);
+        storage.saveHistory48h(pruned);
+        return pruned;
+      });
       setError('Kan live P2000-feeds niet ophalen. Controleer je verbinding en probeer opnieuw.');
     } finally {
       setLoading(false);
     }
-  }, [filters.feedSource, hasBetaAccess]);
+  }, [filters.feedSource, filters.city, disciplineKey, hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast]);
 
   useEffect(() => {
     if (!hasBetaAccess) return;
@@ -426,14 +681,19 @@ export default function App() {
 
         // Departure transition alerts (onGround -> airborne)
         const prevMap = prevAircraftOnGroundRef.current;
-        if (airPrefs.departureAlerts && prevMap.size > 0) {
+        if (pushPrefsRef.current.enabled && airPrefs.departureAlerts && prevMap.size > 0) {
           for (const ac of list) {
             const wasOnGround = prevMap.get(ac.hex);
-            if (wasOnGround === true && !ac.onGround) {
-              triggerAirAlert(
-                `${ac.name} opgestegen`,
-                `${ac.registration || ac.hex.toUpperCase()} is zojuist vertrokken (${ac.altitudeMeters} m, ${ac.speedKmh} km/u).`,
-                `dep-${ac.hex}`
+            if (wasOnGround === true && !ac.onGround && pushPrefsRef.current.enabled) {
+              triggerAlertToast(
+                `${ac.name} is opgestegen`,
+                `📍 Onbekende bestemming`,
+                `dep-${ac.hex}`,
+                {
+                  detailLine: `${ac.registration || ac.hex.toUpperCase()} · ${ac.altitudeMeters} m · ${ac.speedKmh} km/u`,
+                  sourceLabel: 'Luchtsteun Radar',
+                  priority: 'URGENT',
+                }
               );
             }
           }
@@ -449,7 +709,7 @@ export default function App() {
     } finally {
       setLoadingAircraft(false);
     }
-  }, [hasBetaAccess, airPrefs.departureAlerts, triggerAirAlert]);
+  }, [hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast]);
 
   useEffect(() => {
     if (!hasBetaAccess) return;
@@ -458,9 +718,9 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [fetchAirSupport, hasBetaAccess]);
 
-  // Watch browser geolocation while 5 km proximity alert is enabled
+  // Watch browser geolocation while 5 km proximity alert and master push are enabled
   useEffect(() => {
-    if (!hasBetaAccess || !airPrefs.proximityAlerts) {
+    if (!hasBetaAccess || !pushPrefs.enabled || !airPrefs.proximityAlerts) {
       return;
     }
     if (!('geolocation' in navigator)) {
@@ -479,11 +739,11 @@ export default function App() {
       { enableHighAccuracy: false, maximumAge: 30_000, timeout: 10_000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [hasBetaAccess, airPrefs.proximityAlerts]);
+  }, [hasBetaAccess, pushPrefs.enabled, airPrefs.proximityAlerts]);
 
   // Trigger 5 km proximity alerts with 15-minute cooldown per aircraft
   useEffect(() => {
-    if (!airPrefs.proximityAlerts || !userLocation || aircraft.length === 0) return;
+    if (!pushPrefs.enabled || !airPrefs.proximityAlerts || !userLocation || aircraft.length === 0) return;
     const now = Date.now();
     const cooldownMs = 15 * 60_000;
     for (const ac of aircraft) {
@@ -491,17 +751,22 @@ export default function App() {
       const dist = haversineKm(userLocation[0], userLocation[1], ac.lat, ac.lon);
       if (dist <= 5) {
         const lastAlert = proximityCooldownRef.current.get(ac.hex) || 0;
-        if (now - lastAlert >= cooldownMs) {
+        if (now - lastAlert >= cooldownMs && pushPrefsRef.current.enabled) {
           proximityCooldownRef.current.set(ac.hex, now);
-          triggerAirAlert(
+          triggerAlertToast(
             `${ac.name} in de buurt`,
-            `${ac.name} vliegt ongeveer 5 km boven je — kijk nu naar buiten!`,
-            `prox-${ac.hex}`
+            `📍 Ongeveer ${dist.toFixed(1)} km bij je vandaan`,
+            `prox-${ac.hex}`,
+            {
+              detailLine: `${ac.registration || ac.hex.toUpperCase()} · ${ac.altitudeMeters} m · ${ac.speedKmh} km/u`,
+              sourceLabel: 'Luchtsteun Radar',
+              priority: 'IMPORTANT',
+            }
           );
         }
       }
     }
-  }, [aircraft, airPrefs.proximityAlerts, userLocation, triggerAirAlert]);
+  }, [aircraft, pushPrefs.enabled, airPrefs.proximityAlerts, userLocation, triggerAlertToast]);
 
   const requestNotificationPermission = async () => {
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
@@ -513,9 +778,25 @@ export default function App() {
     }
   };
 
+  const handleTogglePushEnabled = async () => {
+    const nextVal = !pushPrefs.enabled;
+    if (nextVal) await requestNotificationPermission();
+    const next: PushPrefs = { ...pushPrefs, enabled: nextVal };
+    pushPrefsRef.current = next;
+    setPushPrefs(next);
+    storage.savePushPrefs(next);
+  };
+
+  const handleTogglePushSound = () => {
+    const next: PushPrefs = { ...pushPrefs, sound: !pushPrefs.sound };
+    pushPrefsRef.current = next;
+    setPushPrefs(next);
+    storage.savePushPrefs(next);
+  };
+
   const handleToggleDepartureAlerts = async () => {
     const nextVal = !airPrefs.departureAlerts;
-    if (nextVal) await requestNotificationPermission();
+    if (nextVal && pushPrefsRef.current.enabled) await requestNotificationPermission();
     const next: AirSupportPrefs = { ...airPrefs, departureAlerts: nextVal };
     setAirPrefs(next);
     storage.saveAirSupportPrefs(next);
@@ -523,7 +804,7 @@ export default function App() {
 
   const handleToggleProximityAlerts = async () => {
     const nextVal = !airPrefs.proximityAlerts;
-    if (nextVal) await requestNotificationPermission();
+    if (nextVal && pushPrefsRef.current.enabled) await requestNotificationPermission();
     const next: AirSupportPrefs = { ...airPrefs, proximityAlerts: nextVal };
     setAirPrefs(next);
     storage.saveAirSupportPrefs(next);
@@ -564,78 +845,11 @@ export default function App() {
     [incidents]
   );
 
-  // Trigger departure notification on new air-support P2000 alerts (silent seed on first load)
-  useEffect(() => {
-    if (airSupportIncidents.length === 0) return;
-    if (seenAirIncidentIdsRef.current === null) {
-      seenAirIncidentIdsRef.current = new Set(airSupportIncidents.map((i) => i.incidentId));
-      return;
-    }
-    const seen = seenAirIncidentIdsRef.current;
-    for (const inc of airSupportIncidents) {
-      if (!seen.has(inc.incidentId)) {
-        seen.add(inc.incidentId);
-        if (airPrefs.departureAlerts) {
-          const rawTitle = inc.title || inc.readableSummary;
-          const place =
-            inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())
-              ? inc.city
-              : inc.region !== 'Nederland'
-                ? inc.region
-                : '';
-          const matchUnit = rawTitle.match(/\b(lifeliner\s?\d|medic\s?01|zulu\s?\d*|mmt)\b/i);
-          const unitLabel = matchUnit ? matchUnit[1] : 'Luchtsteun';
-          triggerAirAlert(
-            place ? `${unitLabel} vertrokken naar ${place}` : `${unitLabel} gealarmeerd`,
-            rawTitle,
-            `p2000-air-${inc.incidentId}`
-          );
-        }
-      }
-    }
-  }, [airSupportIncidents, airPrefs.departureAlerts, triggerAirAlert]);
-
-  // Filtered normal Monitor incidents
-  const filteredIncidents = useMemo(() => {
-    const capTokens = filters.capcodeQuery
-      .split(/[,;\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const searchLower = filters.searchQuery.trim().toLowerCase();
-    const cityLower = filters.city.trim().toLowerCase();
-
-    return monitorBaseIncidents.filter((inc) => {
-      if (!filters.disciplines.includes(inc.discipline) && inc.discipline !== 'OVERIG') {
-        return false;
-      }
-      if (!filters.priorities.includes(inc.priority)) {
-        return false;
-      }
-      if (filters.province && inc.province !== filters.province) {
-        return false;
-      }
-      if (filters.region && inc.region !== filters.region) {
-        return false;
-      }
-      if (cityLower && !`${inc.city} ${inc.readableSummary} ${inc.street}`.toLowerCase().includes(cityLower)) {
-        return false;
-      }
-      if (capTokens.length > 0 && !capTokens.some((tok) => inc.capcodes.some((c) => c.includes(tok)))) {
-        return false;
-      }
-      if (searchLower) {
-        const hay = `${inc.title} ${inc.readableSummary} ${inc.rawMessage} ${inc.street} ${inc.city} ${inc.region} ${inc.capcodes.join(' ')} ${inc.callSigns.join(' ')}`.toLowerCase();
-        if (!hay.includes(searchLower)) return false;
-      }
-      if (filters.radiusKm > 0) {
-        const coords = resolveApproxCoords(inc);
-        if (!coords) return false;
-        const dist = haversineKm(filters.centerLat, filters.centerLon, coords[0], coords[1]);
-        if (dist > filters.radiusKm) return false;
-      }
-      return true;
-    });
-  }, [monitorBaseIncidents, filters]);
+  // Filtered normal Monitor incidents (reuses shared filter matcher)
+  const filteredIncidents = useMemo(
+    () => monitorBaseIncidents.filter((inc) => incidentMatchesFilters(inc, filters)),
+    [monitorBaseIncidents, filters]
+  );
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -820,25 +1034,27 @@ export default function App() {
       <div className="min-h-dvh p112-bg p112-text pt-safe px-safe flex flex-col">
         <OfflineBanner />
         <InstallBanner />
-        {activeBroadcast && (
+        {pushPrefs.enabled && activeBroadcast && (
           <BroadcastBanner
             broadcast={activeBroadcast}
             onDismiss={() => setActiveBroadcast(null)}
           />
         )}
-        {!activeBroadcast && airToast && (
+        {pushPrefs.enabled && !activeBroadcast && airToast && (
           <BroadcastBanner
             broadcast={{
-              id: 'air-toast',
+              id: 'alert-toast',
               title: airToast.title,
               message: airToast.body,
-              priority: 'IMPORTANT',
+              priority: airToast.priority,
               visibility: 'published',
               createdByUid: 'radar',
-              createdByEmail: 'Luchtsteun Radar',
+              createdByEmail: airToast.sourceLabel,
               createdAt: Date.now(),
               updatedAt: Date.now(),
             }}
+            sourceLabel={airToast.sourceLabel}
+            detailLine={airToast.detailLine}
             onDismiss={() => setAirToast(null)}
           />
         )}
@@ -895,6 +1111,9 @@ export default function App() {
               aircraftError={aircraftError}
               lastAircraftAt={lastAircraftAt}
               onRefreshAircraft={fetchAirSupport}
+              pushPrefs={pushPrefs}
+              onTogglePushEnabled={handleTogglePushEnabled}
+              onTogglePushSound={handleTogglePushSound}
               prefs={airPrefs}
               onToggleDepartureAlerts={handleToggleDepartureAlerts}
               onToggleProximityAlerts={handleToggleProximityAlerts}
@@ -924,6 +1143,9 @@ export default function App() {
             <SystemView
               themeMode={themeMode}
               onChangeTheme={setThemeMode}
+              pushPrefs={pushPrefs}
+              onTogglePushEnabled={handleTogglePushEnabled}
+              onTogglePushSound={handleTogglePushSound}
               changelog={changelog}
               onSubmitFeedback={handleSubmitFeedback}
               defaultRegion={filters.region}

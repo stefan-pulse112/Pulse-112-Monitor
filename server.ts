@@ -25,8 +25,11 @@ async function startServer() {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
-  app.get('/api/rss/combined', async (_req: Request, res: Response) => {
-    const result = await fetchRssCombined();
+  app.get('/api/rss/combined', async (req: Request, res: Response) => {
+    const result = await fetchRssCombined({
+      city: String(req.query.city || ''),
+      disciplines: String(req.query.disciplines || ''),
+    });
     res.status(result.status).json(result.body);
   });
 

@@ -2,13 +2,16 @@ import {
   ApiRequest,
   ApiResponse,
   fetchRssCombined,
+  getQueryParam,
   handleMethodNotAllowed,
   sendJson,
 } from '../_lib/pulseApi.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleMethodNotAllowed(req, res)) return;
-  const result = await fetchRssCombined();
+  const city = getQueryParam(req, 'city');
+  const disciplines = getQueryParam(req, 'disciplines');
+  const result = await fetchRssCombined({ city, disciplines });
   sendJson(
     res,
     result.status,

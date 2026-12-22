@@ -36,6 +36,8 @@ export interface Incident {
   exactLocation: boolean;
   capcodes: string[];
   callSigns: string[];
+  groupedRawMessages?: string[];
+  sources?: string[];
   sourceName: string;
   sourceUrl: string;
 }
@@ -93,7 +95,6 @@ export interface FilterState {
     | 'combined'
     | 'all'
     | 'sirenes'
-    | 'p2000alarm'
     | 'brandweer'
     | 'ambulance'
     | 'politie'
@@ -139,6 +140,11 @@ export interface AirSupportAircraft {
 export interface AirSupportPrefs {
   departureAlerts: boolean;
   proximityAlerts: boolean;
+}
+
+export interface PushPrefs {
+  enabled: boolean;
+  sound: boolean;
 }
 
 export interface AdminBroadcast {
