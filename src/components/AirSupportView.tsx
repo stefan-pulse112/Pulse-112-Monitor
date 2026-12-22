@@ -276,7 +276,18 @@ export function AirSupportView({
 
   const focusAircraft = (ac: AirSupportAircraft) => {
     setSelectedHex(ac.hex);
-    mapRef.current?.flyTo([ac.lat, ac.lon], 10, { duration: 0.45 });
+    const map = mapRef.current;
+    if (!map || !Number.isFinite(ac.lat) || !Number.isFinite(ac.lon)) return;
+    try {
+      const size = map.getSize();
+      if (size.x > 0 && size.y > 0) {
+        map.flyTo([ac.lat, ac.lon], 10, { duration: 0.45 });
+      } else {
+        map.setView([ac.lat, ac.lon], 10, { animate: false });
+      }
+    } catch {
+      // Ignore transient map animation errors
+    }
   };
 
   const flyingCount = aircraft.filter((a) => !a.onGround).length;
@@ -500,12 +511,13 @@ export function AirSupportView({
                       <span>{displayAddress(inc)}</span>
                     </p>
 
-                    {(inc.callSigns.length > 0 || inc.capcodes.length > 0) && (
+                    {((Array.isArray(inc.callSigns) && inc.callSigns.length > 0) ||
+                      (Array.isArray(inc.capcodes) && inc.capcodes.length > 0)) && (
                       <div className="mt-2 text-[11px] font-mono-data p112-text-muted leading-relaxed break-words">
-                        {inc.callSigns.length > 0 && (
+                        {Array.isArray(inc.callSigns) && inc.callSigns.length > 0 && (
                           <span className="p112-text mr-2">{inc.callSigns.join('  ')}</span>
                         )}
-                        {inc.capcodes.length > 0 && (
+                        {Array.isArray(inc.capcodes) && inc.capcodes.length > 0 && (
                           <span>
                             {inc.capcodes.slice(0, 4).join(' · ')}
                             {inc.capcodes.length > 4 ? ` +${inc.capcodes.length - 4}` : ''}

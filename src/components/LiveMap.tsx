@@ -86,7 +86,12 @@ export function LiveMap({
     group.clearLayers();
 
     // Radius circle (Filters)
-    if (!route && radiusKm > 0) {
+    if (
+      !route &&
+      radiusKm > 0 &&
+      Number.isFinite(centerLat) &&
+      Number.isFinite(centerLon)
+    ) {
       L.circle([centerLat, centerLon], {
         radius: radiusKm * 1000,
         color: isDark ? '#D8DCE2' : '#262B31',
@@ -162,11 +167,12 @@ export function LiveMap({
       }).addTo(group);
 
       try {
+        const size = map.getSize();
         const bounds = L.latLngBounds([
           [route.station.lat, route.station.lon],
           [route.targetLat, route.targetLon],
         ]);
-        if (bounds.isValid()) {
+        if (bounds.isValid() && size.x > 0 && size.y > 0) {
           map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: false });
         }
       } catch {
@@ -179,7 +185,7 @@ export function LiveMap({
     let selectedCoords: [number, number] | null = null;
     for (const inc of incidents) {
       const coords = resolveApproxCoords(inc);
-      if (!coords) continue;
+      if (!coords || !Number.isFinite(coords[0]) || !Number.isFinite(coords[1])) continue;
 
       const isSelected = inc.incidentId === selectedIncidentId;
       const color = inc.priority === 1
@@ -210,19 +216,19 @@ export function LiveMap({
         inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())
           ? inc.city
           : '';
-      const titleText = cityDisplay || (inc.region !== 'Nederland' ? inc.region : '');
+      const titleText = cityDisplay || (inc.region && inc.region !== 'Nederland' ? inc.region : '');
       const popupContainer = document.createElement('div');
       popupContainer.style.minWidth = '175px';
       popupContainer.style.fontFamily = 'Plus Jakarta Sans, sans-serif';
       const kicker = document.createElement('div');
-      kicker.textContent = `${inc.priorityCode} · ${metaLabel}`;
+      kicker.textContent = `${inc.priorityCode || 'P?'} · ${metaLabel}`;
       kicker.style.fontSize = '11px';
       kicker.style.fontWeight = '700';
       kicker.style.color = color;
       popupContainer.appendChild(kicker);
 
       const summary = document.createElement('div');
-      summary.textContent = inc.title || inc.readableSummary;
+      summary.textContent = inc.title || inc.readableSummary || 'P2000 melding';
       summary.style.fontSize = '12px';
       summary.style.marginTop = '3px';
       summary.style.lineHeight = '1.35';
@@ -242,8 +248,20 @@ export function LiveMap({
       marker.addTo(group);
     }
 
-    if (selectedCoords) {
-      map.flyTo(selectedCoords, Math.max(map.getZoom(), 11), { duration: 0.45 });
+    if (selectedCoords && Number.isFinite(selectedCoords[0]) && Number.isFinite(selectedCoords[1])) {
+      try {
+        const size = map.getSize();
+        const currentZoom = Number.isFinite(map.getZoom()) ? map.getZoom() : 11;
+        const targetZoom = Math.max(currentZoom, 11);
+        if (size.x > 0 && size.y > 0) {
+          map.flyTo(selectedCoords, targetZoom, { duration: 0.45 });
+        } else {
+          // On mobile list view the map container is hidden (0x0); flyTo computes NaN and crashes Leaflet
+          map.setView(selectedCoords, targetZoom, { animate: false });
+        }
+      } catch {
+        // Ignore transient map animation errors while container resizes or unmounts
+      }
     }
   }, [incidents, selectedIncidentId, isDark, radiusKm, centerLat, centerLon, route]);
 

@@ -115,11 +115,11 @@ export function displayAddress(item: AddressFields): string {
   return parts.length > 0 ? parts.join(' · ') : 'Adres onbekend';
 }
 
-export function getSecondarySummary(title: string, readableSummary: string): string {
+export function getSecondarySummary(title?: string, readableSummary?: string): string {
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-  const cleanSummary = readableSummary?.trim() || '';
+  const cleanSummary = (readableSummary || '').trim();
   if (!cleanSummary) return '';
-  if (norm(cleanSummary) === norm(title)) return '';
+  if (norm(cleanSummary) === norm(title || '')) return '';
   return cleanSummary;
 }
 
@@ -262,16 +262,21 @@ function deterministicJitter(seed: string): [number, number] {
 }
 
 export function resolveApproxCoords(incident: Incident): [number, number] | null {
-  if (typeof incident.latitude === 'number' && typeof incident.longitude === 'number') {
+  if (
+    typeof incident.latitude === 'number' &&
+    Number.isFinite(incident.latitude) &&
+    typeof incident.longitude === 'number' &&
+    Number.isFinite(incident.longitude)
+  ) {
     return [incident.latitude, incident.longitude];
   }
-  const cityKey = incident.city.toLowerCase().trim();
-  const [jLat, jLon] = deterministicJitter(incident.incidentId);
+  const cityKey = (incident.city || '').toLowerCase().trim();
+  const [jLat, jLon] = deterministicJitter(incident.incidentId || 'pulse112');
   if (cityKey && CITY_COORDS[cityKey]) {
     const [la, lo] = CITY_COORDS[cityKey];
     return [la + jLat, lo + jLon];
   }
-  const hay = `${cityKey} ${incident.title.toLowerCase()} ${incident.readableSummary.toLowerCase()}`;
+  const hay = `${cityKey} ${(incident.title || '').toLowerCase()} ${(incident.readableSummary || '').toLowerCase()}`;
   const foundKey = Object.keys(CITY_COORDS).find((k) => hay.includes(k));
   if (foundKey) {
     const [la, lo] = CITY_COORDS[foundKey];

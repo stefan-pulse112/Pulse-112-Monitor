@@ -313,7 +313,7 @@ export function MonitorView({
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {inc.sources && inc.sources.length > 1 && (
+                        {Array.isArray(inc.sources) && inc.sources.length > 1 && (
                           <span
                             className="text-[10px] font-medium p112-text-muted whitespace-nowrap"
                             title={`Samengevoegd uit: ${inc.sources.join(', ')}`}
@@ -342,12 +342,13 @@ export function MonitorView({
                     </p>
 
                     {/* Call signs & Capcodes */}
-                    {(inc.callSigns.length > 0 || inc.capcodes.length > 0) && (
+                    {((Array.isArray(inc.callSigns) && inc.callSigns.length > 0) ||
+                      (Array.isArray(inc.capcodes) && inc.capcodes.length > 0)) && (
                       <div className="mt-2 text-[11px] font-mono-data p112-text-muted leading-relaxed break-words">
-                        {inc.callSigns.length > 0 && (
+                        {Array.isArray(inc.callSigns) && inc.callSigns.length > 0 && (
                           <span className="p112-text mr-2">{inc.callSigns.join('  ')}</span>
                         )}
-                        {inc.capcodes.length > 0 && (
+                        {Array.isArray(inc.capcodes) && inc.capcodes.length > 0 && (
                           <span>{inc.capcodes.slice(0, 4).join(' · ')}{inc.capcodes.length > 4 ? ` +${inc.capcodes.length - 4}` : ''}</span>
                         )}
                       </div>

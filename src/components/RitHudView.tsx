@@ -52,7 +52,11 @@ export function RitHudView({
 
   // Immediately scroll to top on mobile when Rit-HUD opens so it never mounts off-screen
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore scroll errors in restricted WebViews
+    }
   }, [incident.incidentId]);
 
   // 1-second tick for countdown clock

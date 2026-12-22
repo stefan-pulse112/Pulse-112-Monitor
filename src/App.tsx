@@ -968,13 +968,21 @@ export default function App() {
 
   const handleOpenRitHud = (incident: Incident) => {
     setRitHudIncident(incident);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore scroll errors in restricted WebViews
+    }
   };
 
   const handleSelectTab = (tab: NavTab) => {
     setRitHudIncident(null);
     setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore scroll errors in restricted WebViews
+    }
   };
 
   // Mandatory Beta Gate: always require Google Sign-In + Admin/Approved Invite Code
