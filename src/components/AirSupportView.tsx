@@ -25,6 +25,8 @@ import {
   AIR_SUPPORT_BASES,
   buildGoogleMapsUrl,
   displayAddress,
+  formatAlertTitle,
+  getAircraftHomeBase,
   getSecondarySummary,
   hasKnownAddress,
   haversineKm,
@@ -198,15 +200,49 @@ export function AirSupportView({
       marker.addTo(group);
     }
 
-    // 3. Flight tracks (polylines)
+    // 3. Thuisbasis dashed lines & flight tracks (polylines)
     for (const ac of aircraft) {
+      if (!Number.isFinite(ac.lat) || !Number.isFinite(ac.lon)) continue;
+      const acColor = getAircraftColor(ac.role, isDark);
+      const isSelected = ac.hex === selectedHex;
+      const hasSelection = selectedHex !== null;
+
+      // Dashed line from fixed home base to active (airborne) helicopter
+      if (!ac.onGround) {
+        const home = getAircraftHomeBase(ac);
+        L.polyline(
+          [
+            [home.lat, home.lon],
+            [ac.lat, ac.lon],
+          ],
+          {
+            color: acColor,
+            weight: isSelected ? 2.5 : 1.75,
+            opacity: isSelected ? 0.9 : hasSelection ? 0.35 : 0.65,
+            dashArray: '6 6',
+          }
+        ).addTo(group);
+      }
+
+      // Flight track trail (clearer halo + thicker line when selected)
       const trail = tracks[ac.hex];
       if (Array.isArray(trail) && trail.length >= 2) {
+        if (isSelected) {
+          L.polyline(trail, {
+            color: isDark ? '#111317' : '#FFFFFF',
+            weight: 7,
+            opacity: 0.72,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(group);
+        }
         L.polyline(trail, {
-          color: getAircraftColor(ac.role, isDark),
-          weight: ac.hex === selectedHex ? 3.5 : 2.2,
-          opacity: ac.onGround ? 0.45 : 0.85,
+          color: acColor,
+          weight: isSelected ? 4.2 : 2.2,
+          opacity: isSelected ? 1 : ac.onGround ? 0.35 : hasSelection ? 0.45 : 0.85,
           dashArray: ac.onGround ? '4 4' : undefined,
+          lineCap: 'round',
+          lineJoin: 'round',
         }).addTo(group);
       }
     }
@@ -215,6 +251,7 @@ export function AirSupportView({
     for (const ac of aircraft) {
       if (!Number.isFinite(ac.lat) || !Number.isFinite(ac.lon)) continue;
       const color = getAircraftColor(ac.role, isDark);
+      const home = getAircraftHomeBase(ac);
       const heading = Number.isFinite(ac.heading) ? ac.heading : 0;
       const size = ac.hex === selectedHex ? 36 : 30;
       const fill = ac.onGround ? (isDark ? '#343944' : '#D0D2CD') : color;
@@ -238,7 +275,7 @@ export function AirSupportView({
       const marker = L.marker([ac.lat, ac.lon], { icon, zIndexOffset: ac.onGround ? 100 : 500 });
 
       const popupEl = document.createElement('div');
-      popupEl.style.minWidth = '150px';
+      popupEl.style.minWidth = '165px';
 
       const nameEl = document.createElement('div');
       nameEl.textContent = ac.name;
@@ -253,11 +290,18 @@ export function AirSupportView({
       statusEl.style.marginTop = '2px';
       popupEl.appendChild(statusEl);
 
+      const homeEl = document.createElement('div');
+      homeEl.textContent = `Thuisbasis: ${home.location}`;
+      homeEl.style.fontSize = '11px';
+      homeEl.style.opacity = '0.88';
+      homeEl.style.marginTop = '3px';
+      popupEl.appendChild(homeEl);
+
       const statsEl = document.createElement('div');
       statsEl.textContent = `Hoogte: ${ac.altitudeMeters} m · Snelheid: ${ac.speedKmh} km/u`;
       statsEl.style.fontSize = '11px';
       statsEl.style.opacity = '0.82';
-      statsEl.style.marginTop = '3px';
+      statsEl.style.marginTop = '2px';
       popupEl.appendChild(statsEl);
 
       if (ac.callsign) {
@@ -383,6 +427,7 @@ export function AirSupportView({
           <section className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {aircraft.map((ac) => {
               const color = getAircraftColor(ac.role, isDark);
+              const home = getAircraftHomeBase(ac);
               const dist =
                 userLocation && Number.isFinite(ac.lat) && Number.isFinite(ac.lon)
                   ? haversineKm(userLocation[0], userLocation[1], ac.lat, ac.lon)
@@ -392,7 +437,7 @@ export function AirSupportView({
                   key={ac.hex}
                   type="button"
                   onClick={() => focusAircraft(ac)}
-                  className={`shrink-0 min-w-[190px] text-left p112-surface border rounded-2xl p-3 transition-all active:scale-[0.98] ${
+                  className={`shrink-0 min-w-[205px] max-w-[250px] text-left p112-surface border rounded-2xl p-3 transition-all active:scale-[0.98] ${
                     selectedHex === ac.hex ? 'ring-1' : ''
                   }`}
                   style={{ borderColor: selectedHex === ac.hex ? color : 'var(--p112-outline)' }}
@@ -406,6 +451,9 @@ export function AirSupportView({
                     </span>
                   </div>
                   <p className="text-xs font-semibold p112-text mt-1 truncate">{ac.name}</p>
+                  <p className="text-[11px] p112-text-muted mt-0.5 truncate">
+                    Thuisbasis: {home.location}
+                  </p>
                   <p className="text-[11px] font-mono-data p112-text-muted mt-0.5">
                     {ac.altitudeMeters} m · {ac.speedKmh} km/u
                     {dist !== null ? ` · ${dist.toFixed(1)} km` : ''}
@@ -465,17 +513,27 @@ export function AirSupportView({
               {incidents.map((inc) => {
                 const discColor = getDisciplineHex(inc.discipline, isDark);
                 const prioColor = getPriorityHex(inc.priority, isDark);
-                const discLabel = DISCIPLINE_META[inc.discipline]?.label || 'Luchtsteun';
+                const discLabel = inc.subLabel || DISCIPLINE_META[inc.discipline]?.label || 'Luchtsteun';
+                const niceTitle = formatAlertTitle(inc.title || inc.readableSummary, inc.street, inc.city);
                 const isFav = favoriteIds.has(inc.incidentId);
                 const isFresh = nowMillis - inc.incidentTimestampMillis < 25 * 60_000;
-                const secondary = getSecondarySummary(inc.title, inc.readableSummary);
+                const secondary = getSecondarySummary(niceTitle, inc.readableSummary);
                 const knownAddr = hasKnownAddress(inc);
                 const mapsUrl = knownAddr ? buildGoogleMapsUrl(inc) : '';
 
                 return (
                   <article
                     key={inc.incidentId}
-                    className="p112-surface border p112-border rounded-2xl p-3.5"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onOpenRitHud(inc)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenRitHud(inc);
+                      }
+                    }}
+                    className="p112-surface border p112-border rounded-2xl p-3.5 cursor-pointer active:scale-[0.99] transition-transform"
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
@@ -500,7 +558,7 @@ export function AirSupportView({
                     </div>
 
                     <h3 className="text-[14px] font-semibold p112-text leading-snug mt-1.5">
-                      {inc.title || inc.readableSummary}
+                      {niceTitle}
                     </h3>
                     {secondary && (
                       <p className="text-xs p112-text-muted mt-1 leading-snug">{secondary}</p>
@@ -526,7 +584,10 @@ export function AirSupportView({
                       </div>
                     )}
 
-                    <div className="mt-3 pt-2.5 border-t p112-border flex items-center justify-between gap-2">
+                    <div
+                      className="mt-3 pt-2.5 border-t p112-border flex items-center justify-between gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"

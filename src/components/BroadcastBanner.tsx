@@ -4,6 +4,7 @@ import { AdminBroadcast } from '../types/pulse';
 interface BroadcastBannerProps {
   broadcast: AdminBroadcast;
   onDismiss: () => void;
+  onOpen?: () => void;
   sourceLabel?: string;
   detailLine?: string;
 }
@@ -29,6 +30,7 @@ const PRIORITY_META = {
 export function BroadcastBanner({
   broadcast,
   onDismiss,
+  onOpen,
   sourceLabel = 'Pulse 112 Beheer',
   detailLine,
 }: BroadcastBannerProps) {
@@ -48,7 +50,22 @@ export function BroadcastBanner({
       className="fixed left-1/2 -translate-x-1/2 top-safe z-50 w-[calc(100%-24px)] max-w-[480px] pt-2 pointer-events-none"
     >
       <div
-        className="pointer-events-auto p112-surface border-2 rounded-2xl p-3.5 shadow-xl flex items-start gap-3"
+        role={onOpen ? 'button' : undefined}
+        tabIndex={onOpen ? 0 : undefined}
+        onClick={onOpen}
+        onKeyDown={
+          onOpen
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpen();
+                }
+              }
+            : undefined
+        }
+        className={`pointer-events-auto p112-surface border-2 rounded-2xl p-3.5 shadow-xl flex items-start gap-3 ${
+          onOpen ? 'cursor-pointer active:scale-[0.99] transition-transform' : ''
+        }`}
         style={{ borderColor: meta.color }}
       >
         <div
@@ -83,7 +100,10 @@ export function BroadcastBanner({
         </div>
         <button
           type="button"
-          onClick={onDismiss}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDismiss();
+          }}
           aria-label="Melding sluiten"
           className="shrink-0 w-8 h-8 rounded-lg p112-surface-variant flex items-center justify-center p112-text-muted hover:opacity-90"
         >

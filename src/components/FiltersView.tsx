@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { LocateFixed, RotateCcw } from 'lucide-react';
-import { Discipline, FilterState } from '../types/pulse';
+import { LocateFixed, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Discipline, FilterState, SavedFilterProfile } from '../types/pulse';
 import { MONITOR_DISCIPLINES, DISCIPLINE_META, getDisciplineHex } from '../lib/theme';
 import { NL_PROVINCES, NL_REGIONS } from '../lib/geo';
 import { DEFAULT_FILTERS } from '../lib/storage';
@@ -8,6 +8,11 @@ import { DEFAULT_FILTERS } from '../lib/storage';
 interface FiltersViewProps {
   filters: FilterState;
   onUpdate: (next: FilterState) => void;
+  profiles: SavedFilterProfile[];
+  onSaveProfile: (name: string) => void;
+  onToggleProfile: (id: string) => void;
+  onDeleteProfile: (id: string) => void;
+  liveLocationError?: string | null;
   isDark: boolean;
   matchingCount: number;
 }
@@ -29,9 +34,30 @@ const PRIORITY_OPTIONS = [
   { value: 0, label: 'Info / Overig' },
 ];
 
-export function FiltersView({ filters, onUpdate, isDark, matchingCount }: FiltersViewProps) {
+export function FiltersView({
+  filters,
+  onUpdate,
+  profiles,
+  onSaveProfile,
+  onToggleProfile,
+  onDeleteProfile,
+  liveLocationError,
+  isDark,
+  matchingCount,
+}: FiltersViewProps) {
   const [locating, setLocating] = useState(false);
   const [locMsg, setLocMsg] = useState('');
+  const [profileName, setProfileName] = useState('');
+
+  const activeProfilesCount = profiles.filter((p) => p.enabled).length;
+
+  const handleAddProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = profileName.trim();
+    if (!clean) return;
+    onSaveProfile(clean);
+    setProfileName('');
+  };
 
   const toggleDiscipline = (d: Discipline) => {
     const exists = filters.disciplines.includes(d);
@@ -92,6 +118,114 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-4 space-y-4">
+        {/* Saved Filter Profiles (multiple active simultaneously with OR logic) */}
+        <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold p112-text">Filterprofielen</h2>
+              <p className="text-[11px] p112-text-muted mt-0.5">
+                Zet meerdere profielen tegelijk aan (OF-logica).
+              </p>
+            </div>
+            <span
+              className={`shrink-0 h-6 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center ${
+                activeProfilesCount > 0
+                  ? 'p112-primary-bg'
+                  : 'p112-surface-variant border p112-border p112-text-muted'
+              }`}
+            >
+              {activeProfilesCount} actief
+            </span>
+          </div>
+
+          <form onSubmit={handleAddProfile} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              maxLength={40}
+              placeholder="Naam voor nieuw profiel (bijv. Thuis, Werk)…"
+              className="flex-1 min-w-0 h-10 px-3 rounded-xl p112-surface-variant border p112-border text-xs p112-text placeholder:text-[var(--p112-text-muted)]"
+            />
+            <button
+              type="submit"
+              disabled={!profileName.trim()}
+              className="shrink-0 h-10 px-3 rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              Opslaan
+            </button>
+          </form>
+
+          {profiles.length === 0 ? (
+            <p className="text-[11px] p112-text-muted">
+              Stel hieronder je filters in en bewaar ze als profiel om snel te combineren.
+            </p>
+          ) : (
+            <div className="divide-y p112-border">
+              {profiles.map((prof) => {
+                const details: string[] = [];
+                if (prof.filters.city) details.push(prof.filters.city);
+                else if (prof.filters.region) details.push(prof.filters.region);
+                else if (prof.filters.province) details.push(prof.filters.province);
+                if (prof.filters.radiusKm > 0) {
+                  details.push(
+                    prof.filters.useLiveLocation
+                      ? `Buurt ${prof.filters.radiusKm} km`
+                      : `${prof.filters.radiusKm} km`
+                  );
+                }
+                if (prof.filters.capcodeQuery.trim()) details.push('Capcode');
+                if (prof.filters.disciplines.length < 4) {
+                  details.push(
+                    prof.filters.disciplines.map((d) => DISCIPLINE_META[d]?.shortLabel || d).join('/')
+                  );
+                }
+                return (
+                  <div key={prof.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold p112-text truncate">{prof.name}</p>
+                      <p className="text-[11px] p112-text-muted truncate">
+                        {details.length > 0 ? details.join(' · ') : 'Alle meldingen'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={prof.enabled}
+                        aria-label={`Profiel ${prof.name} ${prof.enabled ? 'uitzetten' : 'aanzetten'}`}
+                        onClick={() => onToggleProfile(prof.id)}
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors ${
+                          prof.enabled
+                            ? 'p112-primary-bg'
+                            : 'p112-surface-variant border p112-border'
+                        }`}
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full transition-transform ${
+                            prof.enabled
+                              ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                              : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteProfile(prof.id)}
+                        aria-label={`Profiel ${prof.name} verwijderen`}
+                        className="w-8 h-8 rounded-lg p112-surface-variant flex items-center justify-center p112-text-muted hover:opacity-80"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
         {/* Feed Source */}
         <section className="p112-surface border p112-border rounded-2xl p-4 space-y-2.5">
           <h2 className="text-xs font-semibold p112-text">P2000 RSS-bron</h2>
@@ -216,10 +350,47 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
           </div>
         </section>
 
-        {/* Straal */}
+        {/* Straal & In mijn buurt (live locatie) */}
         <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold p112-text">Afstandsstraal</h2>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-xs font-semibold p112-text">In mijn buurt (live locatie)</h2>
+              <p className="text-[11px] p112-text-muted mt-0.5 leading-snug">
+                Verplaatst de straal automatisch mee zodra jij onderweg bent.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(filters.useLiveLocation)}
+              aria-label="In mijn buurt live locatie aan of uit"
+              onClick={() => {
+                const nextLive = !filters.useLiveLocation;
+                onUpdate({
+                  ...filters,
+                  useLiveLocation: nextLive,
+                  radiusKm: nextLive && filters.radiusKm === 0 ? 15 : filters.radiusKm,
+                  centerLabel: nextLive ? 'Live locatie (GPS)' : filters.centerLabel,
+                });
+              }}
+              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors ${
+                filters.useLiveLocation
+                  ? 'p112-primary-bg'
+                  : 'p112-surface-variant border p112-border'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full transition-transform ${
+                  filters.useLiveLocation
+                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1 border-t p112-border">
+            <span className="text-xs font-medium p112-text">Afstandsstraal</span>
             <span className="text-xs font-mono-data p112-text">
               {filters.radiusKm === 0 ? 'Uitgeschakeld' : `${filters.radiusKm} km`}
             </span>
@@ -235,7 +406,7 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
           />
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="p112-text-muted truncate">
-              Middelpunt: {filters.centerLabel}
+              Middelpunt: {filters.useLiveLocation ? 'Live locatie (automatisch)' : filters.centerLabel}
             </span>
             <button
               type="button"
@@ -244,9 +415,14 @@ export function FiltersView({ filters, onUpdate, isDark, matchingCount }: Filter
               className="shrink-0 min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text font-semibold inline-flex items-center gap-1.5"
             >
               <LocateFixed className="w-3.5 h-3.5" aria-hidden="true" />
-              {locating ? 'Zoeken…' : 'Mijn locatie'}
+              {locating ? 'Zoeken…' : 'Eenmalig'}
             </button>
           </div>
+          {liveLocationError && (
+            <p className="text-[11px]" style={{ color: 'var(--p112-prio1)' }}>
+              {liveLocationError}
+            </p>
+          )}
           {locMsg && <p className="text-[11px] p112-text-muted">{locMsg}</p>}
         </section>
       </div>

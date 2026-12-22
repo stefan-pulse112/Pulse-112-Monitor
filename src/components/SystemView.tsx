@@ -4,8 +4,10 @@ import {
   BellOff,
   CheckCircle2,
   Download,
+  ExternalLink,
   LogIn,
   LogOut,
+  MessageCircle,
   Monitor as MonitorIcon,
   Moon,
   Send,
@@ -427,6 +429,46 @@ export function SystemView({
               </button>
             </div>
           </form>
+        </section>
+
+        {/* Community */}
+        <section className="p112-surface border p112-border rounded-2xl p-4 space-y-3">
+          <div>
+            <h2 className="text-xs font-semibold p112-text">Community</h2>
+            <p className="text-xs p112-text-muted mt-1 leading-relaxed">
+              Join onze Discord-server of volg @pulse112monitor voor updates en nieuws.
+            </p>
+          </div>
+          <a
+            href="https://discord.gg/rfr667ZUgr"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full min-h-[46px] px-4 rounded-xl p112-primary-bg text-sm font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+          >
+            <MessageCircle className="w-4 h-4" aria-hidden="true" />
+            <span>Discord-server</span>
+            <ExternalLink className="w-3.5 h-3.5 opacity-80" aria-hidden="true" />
+          </a>
+          <div className="grid grid-cols-2 gap-2.5">
+            <a
+              href="https://www.instagram.com/pulse112monitor/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-3 rounded-xl p112-surface-variant border p112-border p112-text text-xs font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform"
+            >
+              <span>Instagram</span>
+              <span className="text-[10px] font-normal p112-text-muted mt-0.5">@pulse112monitor</span>
+            </a>
+            <a
+              href="https://www.tiktok.com/@pulse112monitor"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-3 rounded-xl p112-surface-variant border p112-border p112-text text-xs font-semibold flex flex-col items-center justify-center leading-tight active:scale-[0.98] transition-transform"
+            >
+              <span>TikTok</span>
+              <span className="text-[10px] font-normal p112-text-muted mt-0.5">@pulse112monitor</span>
+            </a>
+          </div>
         </section>
       </div>
     </div>

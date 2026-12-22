@@ -10,6 +10,7 @@ import {
   FilterState,
   Incident,
   PushPrefs,
+  SavedFilterProfile,
   ThemeMode,
 } from '../types/pulse';
 
@@ -32,6 +33,7 @@ const KEYS = {
   airSupportPrefs: 'p112_air_support_prefs_v1',
   pushPrefs: 'p112_push_prefs_v1',
   history48h: 'p112_history_48h_v1',
+  filterProfiles: 'p112_filter_profiles_v1',
   lastSeenBroadcastId: 'p112_last_seen_broadcast_id',
 } as const;
 
@@ -47,6 +49,7 @@ export const DEFAULT_FILTERS: FilterState = {
   centerLat: 52.0907,
   centerLon: 5.1214,
   centerLabel: 'Utrecht (centrum)',
+  useLiveLocation: false,
   feedSource: 'combined',
 };
 
@@ -285,5 +288,13 @@ export const storage = {
   },
   saveHistory48h(items: Incident[]): void {
     writeJson(KEYS.history48h, items.slice(0, 1500));
+  },
+
+  getFilterProfiles(): SavedFilterProfile[] {
+    const raw = readJson<SavedFilterProfile[]>(KEYS.filterProfiles, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+  saveFilterProfiles(profiles: SavedFilterProfile[]): void {
+    writeJson(KEYS.filterProfiles, profiles);
   },
 };

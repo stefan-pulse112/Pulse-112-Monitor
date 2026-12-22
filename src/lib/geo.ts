@@ -55,22 +55,222 @@ export interface AirSupportBase {
 
 export const AIR_SUPPORT_BASES: AirSupportBase[] = [
   { id: 'll1', name: 'Lifeliner 1', shortLabel: 'LL1', location: 'Amsterdam UMC', lat: 52.3340, lon: 4.8599, role: 'trauma' },
-  { id: 'll2', name: 'Lifeliner 2', shortLabel: 'LL2', location: 'Rotterdam', lat: 51.9569, lon: 4.4372, role: 'trauma' },
+  { id: 'll2', name: 'Lifeliner 2', shortLabel: 'LL2', location: 'Rotterdam The Hague Airport', lat: 51.9569, lon: 4.4372, role: 'trauma' },
   { id: 'll3', name: 'Lifeliner 3', shortLabel: 'LL3', location: 'Volkel', lat: 51.6564, lon: 5.7086, role: 'trauma' },
   { id: 'll4', name: 'Lifeliner 4', shortLabel: 'LL4', location: 'Eelde', lat: 53.1197, lon: 6.5794, role: 'trauma' },
   { id: 'medic01', name: 'Medic 01', shortLabel: 'M01', location: 'Leeuwarden', lat: 53.2286, lon: 5.7606, role: 'medical' },
   { id: 'zulu', name: 'Politie Zulu', shortLabel: 'ZULU', location: 'Schiphol-Oost', lat: 52.3133, lon: 4.7916, role: 'police' },
 ];
 
-const AIR_SUPPORT_REGEX =
-  /\b(mmt|lifeliner|life-liner|traumaheli|medic\s?01|zulu|zxp|ph-px[a-z]|politieheli|luchtvaartpolitie|luchtsteun)\b/i;
+export function getAircraftHomeBase(ac: { name?: string; callsign?: string; registration?: string; role?: string }): AirSupportBase {
+  const hay = `${ac.name || ''} ${ac.callsign || ''} ${ac.registration || ''}`.toLowerCase();
+  if (ac.role === 'police' || /\b(zulu|zxp|ph-px)/.test(hay)) {
+    return AIR_SUPPORT_BASES[5];
+  }
+  if (/medic\s*0?1|ph-wadd|wadden/.test(hay)) {
+    return AIR_SUPPORT_BASES[4];
+  }
+  if (/lifeliner\s*1|lifeln1|ph-hlp|ph-uln|ll1/.test(hay)) {
+    return AIR_SUPPORT_BASES[0];
+  }
+  if (/lifeliner\s*2|lifeln2|ph-nlz|ph-emk|ll2/.test(hay)) {
+    return AIR_SUPPORT_BASES[1];
+  }
+  if (/lifeliner\s*3|lifeln3|ph-hip|ph-mmt|ll3/.test(hay)) {
+    return AIR_SUPPORT_BASES[2];
+  }
+  if (/lifeliner\s*4|lifeln4|ph-ela|ph-maa|ll4/.test(hay)) {
+    return AIR_SUPPORT_BASES[3];
+  }
+  if (ac.role === 'medical') return AIR_SUPPORT_BASES[4];
+  return AIR_SUPPORT_BASES[0];
+}
+
+const ZULU_RE =
+  /\b(politie\s*zulu|zulu|zxp\s*\d*|ph-px[a-z]|politieheli(?:kopter)?|luchtvaartpolitie)\b/i;
+const HELI_CALLSIGN_RE = /\b(13[-\s]?991|17[-\s]?992|08[-\s]?993|01[-\s]?994)\b/;
+const MMT_AUTO_CALLSIGN_RE = /\b(13[-\s]?901|17[-\s]?902|17[-\s]?901|08[-\s]?903|01[-\s]?904)\b/;
+const AIR_SUPPORT_GENERAL_RE =
+  /\b(mmt|lifeliner|life-liner|traumaheli(?:kopter)?|medic\s?01|luchtsteun)\b/i;
+const MMT_AUTO_EXPLICIT_RE =
+  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+niet\s+beschikbaar)\b/i;
+const MMT_AUTO_PLAIN_RE = /\bmmt[\s-]+auto\b/i;
+const INCIDENT_AUTO_FALSE_POSITIVE_RE =
+  /\bmmt[\s-]+auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b/i;
+
+export type AirSupportKind = 'zulu' | 'heli' | 'mmt_auto' | 'none';
+
+export function classifyAirSupport(
+  item: Pick<Incident, 'discipline' | 'title' | 'readableSummary' | 'rawMessage'> & {
+    subLabel?: string;
+    callSigns?: string[];
+  }
+): { kind: AirSupportKind; label?: string } {
+  const hay = [
+    item.title || '',
+    item.readableSummary || '',
+    item.rawMessage || '',
+    Array.isArray(item.callSigns) ? item.callSigns.join(' ') : '',
+  ].join(' ');
+
+  // 1. Politie Zulu always stays on Luchtsteun (even if MMT-auto is also mentioned)
+  if (ZULU_RE.test(hay)) {
+    return { kind: 'zulu', label: 'Politie Zulu' };
+  }
+
+  const hasHeliCallsign = HELI_CALLSIGN_RE.test(hay);
+  const hasMmtAutoCallsign = MMT_AUTO_CALLSIGN_RE.test(hay);
+
+  // 2. Explicit helicopter callsign wins over MMT-auto callsign
+  if (hasHeliCallsign) {
+    return { kind: 'heli' };
+  }
+
+  // 3. MMT-auto callsign without helicopter callsign
+  if (hasMmtAutoCallsign) {
+    return { kind: 'mmt_auto', label: 'MMT-auto' };
+  }
+
+  // 4. Explicit Dutch MMT-auto wording (guard against "MMT auto te water" etc.)
+  const mentionsAir =
+    item.discipline === 'TRAUMAHELI' ||
+    item.subLabel === 'MMT-auto' ||
+    AIR_SUPPORT_GENERAL_RE.test(hay);
+  if (mentionsAir) {
+    if (MMT_AUTO_EXPLICIT_RE.test(hay)) {
+      return { kind: 'mmt_auto', label: 'MMT-auto' };
+    }
+    if (MMT_AUTO_PLAIN_RE.test(hay) && !INCIDENT_AUTO_FALSE_POSITIVE_RE.test(hay)) {
+      return { kind: 'mmt_auto', label: 'MMT-auto' };
+    }
+    return { kind: 'heli' };
+  }
+
+  return { kind: 'none' };
+}
 
 export function isAirSupport(
-  item: Pick<Incident, 'discipline' | 'title' | 'readableSummary' | 'rawMessage'>
+  item: Pick<Incident, 'discipline' | 'title' | 'readableSummary' | 'rawMessage'> & {
+    subLabel?: string;
+    callSigns?: string[];
+  }
 ): boolean {
-  if (item.discipline === 'TRAUMAHELI') return true;
-  const hay = `${item.title || ''} ${item.readableSummary || ''} ${item.rawMessage || ''}`;
-  return AIR_SUPPORT_REGEX.test(hay);
+  const { kind } = classifyAirSupport(item);
+  return kind === 'zulu' || kind === 'heli';
+}
+
+export function normalizeIncidentClassification(inc: Incident): Incident {
+  const { kind, label } = classifyAirSupport(inc);
+  if (kind === 'mmt_auto') {
+    return {
+      ...inc,
+      discipline: 'AMBULANCE',
+      subLabel: 'MMT-auto',
+    };
+  }
+  if (kind === 'zulu') {
+    return {
+      ...inc,
+      discipline: 'TRAUMAHELI',
+      subLabel: label || 'Politie Zulu',
+    };
+  }
+  if (kind === 'heli') {
+    return {
+      ...inc,
+      discipline: 'TRAUMAHELI',
+      subLabel: inc.subLabel === 'MMT-auto' ? undefined : inc.subLabel,
+    };
+  }
+  return inc;
+}
+
+const UPPERCASE_CODES = new Set([
+  'a0', 'a1', 'a2', 'b1', 'b2', 'p1', 'p2', 'p3',
+  'mmt', 'oms', 'pac', 'hv', 'brw', 'ambu', 'pol',
+  'ovd', 'hofd', 'knrm', 'ts', 'rv', 'hw', 'al', 'db', 'wo', 'co',
+  'ibgs', 'ags', 'sigma', 'vws', 'aed', 'cpr', 'rit', 'bon',
+]);
+
+const CAPITALIZED_KEYWORDS: Record<string, string> = {
+  prio: 'Prio',
+  lifeliner: 'Lifeliner',
+  zulu: 'Zulu',
+  woningbrand: 'Woningbrand',
+  buitenbrand: 'Buitenbrand',
+  voertuigbrand: 'Voertuigbrand',
+  autobrand: 'Autobrand',
+  schoorsteenbrand: 'Schoorsteenbrand',
+  containerbrand: 'Containerbrand',
+  bermbrand: 'Bermbrand',
+  gebouwbrand: 'Gebouwbrand',
+  industriebrand: 'Industriebrand',
+  bosbrand: 'Bosbrand',
+  reanimatie: 'Reanimatie',
+  brandweer: 'Brandweer',
+  ambulance: 'Ambulance',
+  politie: 'Politie',
+  traumaheli: 'Traumaheli',
+  ongeval: 'Ongeval',
+  aanrijding: 'Aanrijding',
+  steekpartij: 'Steekpartij',
+  stormschade: 'Stormschade',
+  gaslucht: 'Gaslucht',
+  wateroverlast: 'Wateroverlast',
+  stankoverlast: 'Stankoverlast',
+  assistentie: 'Assistentie',
+  nacontrole: 'Nacontrole',
+  meting: 'Meting',
+  medic: 'Medic',
+};
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function capitalizeFirstChar(s: string): string {
+  if (!s) return s;
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+export function formatAlertTitle(raw?: string, street?: string, city?: string): string {
+  let text = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+
+  // Uppercase unit codes like bzb-01, ovd-b, ts-12, etc.
+  text = text.replace(/\b([a-z]{2,4})-(\d{2}|[bgpz])\b/gi, (_, p1: string, p2: string) =>
+    `${p1.toUpperCase()}-${p2.toUpperCase()}`
+  );
+
+  // Uppercase Dutch highways (A1, A12, N201, etc.)
+  text = text.replace(/\b([an])(\d{1,3})\b/gi, (_, p1: string, p2: string) =>
+    `${p1.toUpperCase()}${p2}`
+  );
+
+  // Uppercase known P2000 codes and capitalize known Dutch keywords
+  text = text.replace(/\b([a-zA-ZÀ-ÿ0-9]+)\b/g, (word) => {
+    const lower = word.toLowerCase();
+    if (UPPERCASE_CODES.has(lower)) return word.toUpperCase();
+    if (CAPITALIZED_KEYWORDS[lower]) return CAPITALIZED_KEYWORDS[lower];
+    return word;
+  });
+
+  // Capitalize known street and city names when they appear in the title
+  const places = [street, city]
+    .map((p) => (p || '').trim())
+    .filter((p) => p.length >= 2 && p.toLowerCase() !== 'nederland' && p.toLowerCase() !== 'onbekend');
+  for (const place of places) {
+    const nice = capitalizeFirstChar(place);
+    const re = new RegExp(`(^|[\\s(\\[,:;\\-—·/])${escapeRegExp(place)}(?=$|[\\s)\\],:;\\-—·/])`, 'gi');
+    text = text.replace(re, (_, prefix: string) => `${prefix}${nice}`);
+  }
+
+  // Capitalize start of title and first letter after (, [, :, -, ·, —
+  text = text.replace(/(^|[\(\[:\-·—]\s*)([a-zà-ÿ])/g, (_, prefix: string, ch: string) =>
+    `${prefix}${ch.toUpperCase()}`
+  );
+
+  return text;
 }
 
 type AddressFields = Pick<

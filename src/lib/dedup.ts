@@ -1,5 +1,5 @@
 import { Incident } from '../types/pulse';
-import { isAirSupport } from './geo';
+import { formatAlertTitle, isAirSupport, normalizeIncidentClassification } from './geo';
 
 export const DEDUP_WINDOW_MS = 20 * 60_000;
 export const HISTORY_MAX_AGE_MS = 48 * 60 * 60_000;
@@ -294,6 +294,9 @@ export function mergeTwoIncidents(base: Incident, incoming: Incident): Incident 
     sources,
     sourceName: sources.join(' + ') || base.sourceName,
     sourceUrl,
+    ...(base.subLabel || incoming.subLabel
+      ? { subLabel: base.subLabel || incoming.subLabel }
+      : {}),
   };
 }
 
@@ -358,11 +361,20 @@ export function pruneAndMergeHistory(
 ): Incident[] {
   const minTime = nowMillis - HISTORY_MAX_AGE_MS;
   const maxTime = nowMillis + FUTURE_TOLERANCE_MS;
-  const valid = [...existing, ...incoming].filter(
-    (item) =>
-      Number.isFinite(item.incidentTimestampMillis) &&
-      item.incidentTimestampMillis >= minTime &&
-      item.incidentTimestampMillis <= maxTime
-  );
+  const valid = [...existing, ...incoming]
+    .filter(
+      (item) =>
+        item &&
+        Number.isFinite(item.incidentTimestampMillis) &&
+        item.incidentTimestampMillis >= minTime &&
+        item.incidentTimestampMillis <= maxTime
+    )
+    .map((item) => {
+      const normalized = normalizeIncidentClassification(item);
+      const niceTitle = formatAlertTitle(normalized.title, normalized.street, normalized.city);
+      return niceTitle && niceTitle !== normalized.title
+        ? { ...normalized, title: niceTitle }
+        : normalized;
+    });
   return deduplicateIncidents(valid).slice(0, HISTORY_MAX_ITEMS);
 }

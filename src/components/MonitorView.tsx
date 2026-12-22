@@ -21,6 +21,7 @@ import {
 import {
   buildGoogleMapsUrl,
   displayAddress,
+  formatAlertTitle,
   getSecondarySummary,
   hasKnownAddress,
 } from '../lib/geo';
@@ -36,6 +37,10 @@ interface MonitorViewProps {
   sourceStatuses?: SourceStatus[];
   filters: FilterState;
   onUpdateFilters: (next: FilterState) => void;
+  activeProfilesCount?: number;
+  proximityRadiusKm?: number;
+  proximityLiveActive?: boolean;
+  onOpenFilters?: () => void;
   favoriteIds: Set<string>;
   onToggleFavorite: (incident: Incident) => void;
   onOpenRitHud: (incident: Incident) => void;
@@ -54,6 +59,10 @@ export function MonitorView({
   sourceStatuses = [],
   filters,
   onUpdateFilters,
+  activeProfilesCount = 0,
+  proximityRadiusKm = 0,
+  proximityLiveActive = false,
+  onOpenFilters,
   favoriteIds,
   onToggleFavorite,
   onOpenRitHud,
@@ -191,6 +200,36 @@ export function MonitorView({
           })}
         </div>
 
+        {/* Active profiles / proximity chip */}
+        {(activeProfilesCount > 0 || proximityRadiusKm > 0) && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {activeProfilesCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenFilters}
+                className="h-7 px-2.5 rounded-full p112-primary-bg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
+              >
+                {activeProfilesCount === 1
+                  ? '1 profiel actief'
+                  : `${activeProfilesCount} profielen actief`}
+              </button>
+            )}
+            {proximityRadiusKm > 0 && (
+              <button
+                type="button"
+                onClick={onOpenFilters}
+                className="h-7 px-2.5 rounded-full p112-surface border p112-border p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
+              >
+                <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {proximityLiveActive ? 'In mijn buurt · ' : 'Straal · '}
+                  {proximityRadiusKm} km
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Quiet Metadata Line (Zero-pill) */}
         <div className="flex items-center justify-between gap-2 text-[11px] p112-text-muted">
           <div className="truncate">
@@ -247,6 +286,7 @@ export function MonitorView({
                 incidents={incidents}
                 selectedIncidentId={selectedId}
                 onSelectIncident={(inc) => setSelectedId(inc.incidentId)}
+                onOpenDetails={onOpenRitHud}
                 isDark={isDark}
                 radiusKm={filters.radiusKm}
                 centerLat={filters.centerLat}
@@ -275,19 +315,32 @@ export function MonitorView({
               incidents.map((inc) => {
                 const discColor = getDisciplineHex(inc.discipline, isDark);
                 const prioColor = getPriorityHex(inc.priority, isDark);
-                const discLabel = DISCIPLINE_META[inc.discipline]?.label || 'Overig';
+                const discLabel = inc.subLabel || DISCIPLINE_META[inc.discipline]?.label || 'Overig';
+                const niceTitle = formatAlertTitle(inc.title || inc.readableSummary, inc.street, inc.city);
                 const isSelected = selectedId === inc.incidentId;
                 const isFav = favoriteIds.has(inc.incidentId);
                 const isFresh = nowMillis - inc.incidentTimestampMillis < 25 * 60_000;
-                const secondary = getSecondarySummary(inc.title, inc.readableSummary);
+                const secondary = getSecondarySummary(niceTitle, inc.readableSummary);
                 const knownAddr = hasKnownAddress(inc);
                 const mapsUrl = knownAddr ? buildGoogleMapsUrl(inc) : '';
 
                 return (
                   <article
                     key={inc.incidentId}
-                    onClick={() => setSelectedId(inc.incidentId)}
-                    className={`p112-surface border rounded-2xl p-3.5 transition-all cursor-pointer ${
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSelectedId(inc.incidentId);
+                      onOpenRitHud(inc);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(inc.incidentId);
+                        onOpenRitHud(inc);
+                      }
+                    }}
+                    className={`p112-surface border rounded-2xl p-3.5 transition-all cursor-pointer active:scale-[0.99] ${
                       isSelected ? 'ring-1' : ''
                     }`}
                     style={{
@@ -329,7 +382,7 @@ export function MonitorView({
 
                     {/* Original feed title as main headline */}
                     <h2 className="text-[14px] font-semibold p112-text leading-snug mt-1.5">
-                      {inc.title || inc.readableSummary}
+                      {niceTitle}
                     </h2>
                     {secondary && (
                       <p className="text-xs p112-text-muted mt-1 leading-snug">{secondary}</p>

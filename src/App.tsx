@@ -15,11 +15,18 @@ import {
   Incident,
   NavTab,
   PushPrefs,
+  SavedFilterProfile,
   SourceStatus,
   ThemeMode,
 } from './types/pulse';
 import { PRIMARY_ADMIN_EMAIL, storage } from './lib/storage';
-import { displayAddress, haversineKm, isAirSupport, resolveApproxCoords } from './lib/geo';
+import {
+  displayAddress,
+  formatAlertTitle,
+  haversineKm,
+  isAirSupport,
+  resolveApproxCoords,
+} from './lib/geo';
 import { pruneAndMergeHistory } from './lib/dedup';
 import {
   auth,
@@ -90,9 +97,9 @@ const DEFAULT_CONFIG: AppConfigGlobal = {
 interface AlertToast {
   title: string;
   body: string;
-  detailLine?: string;
   sourceLabel: string;
   priority: AdminBroadcast['priority'];
+  incident?: Incident;
 }
 
 function getIncidentDestination(inc: Incident): string {
@@ -105,34 +112,36 @@ function getIncidentDestination(inc: Incident): string {
   return '';
 }
 
-function formatP2000Notification(inc: Incident): {
-  title: string;
-  body: string;
-  detailLine?: string;
-} {
-  const title = (inc.title || inc.rawMessage || inc.readableSummary || 'P2000 melding').trim();
+function formatP2000Notification(inc: Incident): { title: string; body: string } {
+  const title = formatAlertTitle(
+    inc.title || inc.rawMessage || inc.readableSummary || 'P2000 melding',
+    inc.street,
+    inc.city
+  );
   const body = `📍 ${displayAddress(inc)}`;
-  const detailParts: string[] = [];
-  if (inc.callSigns && inc.callSigns.length > 0) {
-    detailParts.push(`Eenheden: ${inc.callSigns.join(', ')}`);
-  }
-  if (inc.municipality && inc.municipality.trim().toLowerCase() !== inc.city.trim().toLowerCase()) {
-    detailParts.push(`Post: ${inc.municipality}`);
-  } else if (inc.region && inc.region !== 'Nederland') {
-    detailParts.push(`Post: ${inc.region}`);
-  }
-  const rawClean = (inc.rawMessage || '').trim();
-  if (rawClean && rawClean.toLowerCase() !== title.toLowerCase()) {
-    detailParts.push(rawClean);
-  }
-  return {
-    title,
-    body,
-    detailLine: detailParts.length > 0 ? detailParts.join(' · ') : undefined,
-  };
+  return { title, body };
 }
 
-function incidentMatchesFilters(inc: Incident, filters: FilterState): boolean {
+type MatchableFilters = Pick<
+  FilterState,
+  | 'disciplines'
+  | 'priorities'
+  | 'province'
+  | 'region'
+  | 'city'
+  | 'capcodeQuery'
+  | 'searchQuery'
+  | 'radiusKm'
+  | 'centerLat'
+  | 'centerLon'
+  | 'useLiveLocation'
+>;
+
+function incidentMatchesFilters(
+  inc: Incident,
+  filters: MatchableFilters,
+  liveCoords?: [number, number] | null
+): boolean {
   if (!filters.disciplines.includes(inc.discipline) && inc.discipline !== 'OVERIG') {
     return false;
   }
@@ -164,10 +173,25 @@ function incidentMatchesFilters(inc: Incident, filters: FilterState): boolean {
   if (filters.radiusKm > 0) {
     const coords = resolveApproxCoords(inc);
     if (!coords) return false;
-    const dist = haversineKm(filters.centerLat, filters.centerLon, coords[0], coords[1]);
+    const centerLat = filters.useLiveLocation && liveCoords ? liveCoords[0] : filters.centerLat;
+    const centerLon = filters.useLiveLocation && liveCoords ? liveCoords[1] : filters.centerLon;
+    const dist = haversineKm(centerLat, centerLon, coords[0], coords[1]);
     if (dist > filters.radiusKm) return false;
   }
   return true;
+}
+
+function incidentMatchesActiveFiltersOrProfiles(
+  inc: Incident,
+  filters: FilterState,
+  profiles: SavedFilterProfile[],
+  liveCoords?: [number, number] | null
+): boolean {
+  const active = profiles.filter((p) => p.enabled);
+  if (active.length > 0) {
+    return active.some((p) => incidentMatchesFilters(inc, p.filters, liveCoords));
+  }
+  return incidentMatchesFilters(inc, filters, liveCoords);
 }
 
 export default function App() {
@@ -224,10 +248,19 @@ export default function App() {
   const airToastTimerRef = useRef<number | null>(null);
   const profileSyncedUidRef = useRef<string | null>(null);
 
-  // Filters stored locally on device
+  // Filters & saved profiles stored locally on device
   const [filters, setFilters] = useState<FilterState>(() => storage.getFilters());
   const filtersRef = useRef<FilterState>(filters);
   filtersRef.current = filters;
+
+  const [filterProfiles, setFilterProfiles] = useState<SavedFilterProfile[]>(() =>
+    storage.getFilterProfiles()
+  );
+  const filterProfilesRef = useRef<SavedFilterProfile[]>(filterProfiles);
+  filterProfilesRef.current = filterProfiles;
+
+  const userLocationRef = useRef<[number, number] | null>(userLocation);
+  userLocationRef.current = userLocation;
 
   // Firestore-synced state
   const [favorites, setFavorites] = useState<FavoriteItem[]>(() => storage.getFavorites());
@@ -292,24 +325,23 @@ export default function App() {
       body: string,
       tag: string,
       options?: {
-        detailLine?: string;
         sourceLabel?: string;
         priority?: AdminBroadcast['priority'];
+        incident?: Incident;
       }
     ) => {
       if (!pushPrefsRef.current.enabled) return;
       setAirToast({
         title,
         body,
-        detailLine: options?.detailLine,
         sourceLabel: options?.sourceLabel || 'Luchtsteun Radar',
         priority: options?.priority || 'IMPORTANT',
+        incident: options?.incident,
       });
       if (airToastTimerRef.current) window.clearTimeout(airToastTimerRef.current);
       airToastTimerRef.current = window.setTimeout(() => setAirToast(null), 9000);
       playAlertSound();
-      const browserBody = options?.detailLine ? `${body}\n${options.detailLine}` : body;
-      showBrowserNotification(title, browserBody, tag);
+      showBrowserNotification(title, body, tag);
     },
     [playAlertSound, showBrowserNotification]
   );
@@ -585,25 +617,34 @@ export default function App() {
                 if (!airPrefs.departureAlerts) continue;
                 const rawTitle = inc.title || inc.readableSummary;
                 const matchUnit = rawTitle.match(/\b(lifeliner\s?\d|medic\s?01|zulu\s?\d*|mmt)\b/i);
-                const unitLabel = matchUnit ? matchUnit[1] : 'Luchtsteun';
+                const unitLabel = matchUnit ? formatAlertTitle(matchUnit[1]) : 'Luchtsteun';
                 const dest = getIncidentDestination(inc);
                 triggerAlertToast(
                   dest ? `${unitLabel} vertrokken` : `${unitLabel} is opgestegen`,
                   `📍 ${dest || 'Onbekende bestemming'}`,
                   `p2000-air-${inc.incidentId}`,
                   {
-                    detailLine: rawTitle && rawTitle !== unitLabel ? rawTitle : undefined,
                     sourceLabel: 'Luchtsteun P2000',
                     priority: 'URGENT',
+                    incident: inc,
                   }
                 );
               } else {
-                if (!incidentMatchesFilters(inc, filtersRef.current)) continue;
+                if (
+                  !incidentMatchesActiveFiltersOrProfiles(
+                    inc,
+                    filtersRef.current,
+                    filterProfilesRef.current,
+                    userLocationRef.current
+                  )
+                ) {
+                  continue;
+                }
                 const formatted = formatP2000Notification(inc);
                 triggerAlertToast(formatted.title, formatted.body, `p2000-${inc.incidentId}`, {
-                  detailLine: formatted.detailLine,
                   sourceLabel: 'P2000 Melding',
                   priority: inc.priority === 1 ? 'URGENT' : 'IMPORTANT',
+                  incident: inc,
                 });
               }
             }
@@ -687,10 +728,9 @@ export default function App() {
             if (wasOnGround === true && !ac.onGround && pushPrefsRef.current.enabled) {
               triggerAlertToast(
                 `${ac.name} is opgestegen`,
-                `📍 Onbekende bestemming`,
+                '📍 Onbekende bestemming',
                 `dep-${ac.hex}`,
                 {
-                  detailLine: `${ac.registration || ac.hex.toUpperCase()} · ${ac.altitudeMeters} m · ${ac.speedKmh} km/u`,
                   sourceLabel: 'Luchtsteun Radar',
                   priority: 'URGENT',
                 }
@@ -718,9 +758,25 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [fetchAirSupport, hasBetaAccess]);
 
-  // Watch browser geolocation while 5 km proximity alert and master push are enabled
+  // Determine whether live GPS watch is needed (air proximity alert OR "In mijn buurt" filter/profile)
+  const activeProfiles = useMemo(
+    () => filterProfiles.filter((p) => p.enabled),
+    [filterProfiles]
+  );
+
+  const needsFilterLiveLocation = useMemo(() => {
+    if (activeProfiles.length > 0) {
+      return activeProfiles.some((p) => p.filters.useLiveLocation && p.filters.radiusKm > 0);
+    }
+    return Boolean(filters.useLiveLocation && filters.radiusKm > 0);
+  }, [activeProfiles, filters.useLiveLocation, filters.radiusKm]);
+
+  const needsLiveLocation =
+    (pushPrefs.enabled && airPrefs.proximityAlerts) || needsFilterLiveLocation;
+
+  // Watch browser geolocation while air proximity OR "In mijn buurt" filter is active
   useEffect(() => {
-    if (!hasBetaAccess || !pushPrefs.enabled || !airPrefs.proximityAlerts) {
+    if (!hasBetaAccess || !needsLiveLocation) {
       return;
     }
     if (!('geolocation' in navigator)) {
@@ -739,7 +795,7 @@ export default function App() {
       { enableHighAccuracy: false, maximumAge: 30_000, timeout: 10_000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [hasBetaAccess, pushPrefs.enabled, airPrefs.proximityAlerts]);
+  }, [hasBetaAccess, needsLiveLocation]);
 
   // Trigger 5 km proximity alerts with 15-minute cooldown per aircraft
   useEffect(() => {
@@ -758,7 +814,6 @@ export default function App() {
             `📍 Ongeveer ${dist.toFixed(1)} km bij je vandaan`,
             `prox-${ac.hex}`,
             {
-              detailLine: `${ac.registration || ac.hex.toUpperCase()} · ${ac.altitudeMeters} m · ${ac.speedKmh} km/u`,
               sourceLabel: 'Luchtsteun Radar',
               priority: 'IMPORTANT',
             }
@@ -780,7 +835,12 @@ export default function App() {
 
   const handleTogglePushEnabled = async () => {
     const nextVal = !pushPrefs.enabled;
-    if (nextVal) await requestNotificationPermission();
+    if (nextVal) {
+      // Seed current alerts/broadcasts silently so re-enabling push never replays old backlog
+      for (const inc of incidents) seenAlertIdsRef.current.add(inc.incidentId);
+      if (broadcasts.length > 0) storage.setLastSeenBroadcastId(broadcasts[0].id);
+      await requestNotificationPermission();
+    }
     const next: PushPrefs = { ...pushPrefs, enabled: nextVal };
     pushPrefsRef.current = next;
     setPushPrefs(next);
@@ -845,13 +905,25 @@ export default function App() {
     [incidents]
   );
 
-  // Filtered normal Monitor incidents (reuses shared filter matcher)
+  // Filtered normal Monitor incidents (multiple active profiles OR-logic, or main filters)
   const filteredIncidents = useMemo(
-    () => monitorBaseIncidents.filter((inc) => incidentMatchesFilters(inc, filters)),
-    [monitorBaseIncidents, filters]
+    () =>
+      monitorBaseIncidents.filter((inc) =>
+        incidentMatchesActiveFiltersOrProfiles(inc, filters, filterProfiles, userLocation)
+      ),
+    [monitorBaseIncidents, filters, filterProfiles, userLocation]
   );
 
+  const proximityRadiusKm = useMemo(() => {
+    if (activeProfiles.length > 0) {
+      const radii = activeProfiles.map((p) => p.filters.radiusKm).filter((r) => r > 0);
+      return radii.length > 0 ? Math.max(...radii) : 0;
+    }
+    return filters.radiusKm;
+  }, [activeProfiles, filters.radiusKm]);
+
   const activeFilterCount = useMemo(() => {
+    if (activeProfiles.length > 0) return activeProfiles.length;
     let count = 0;
     if (filters.disciplines.length < 4) count += 1;
     if (filters.priorities.length < 4) count += 1;
@@ -862,13 +934,53 @@ export default function App() {
     if (filters.radiusKm > 0) count += 1;
     if (filters.feedSource !== 'combined') count += 1;
     return count;
-  }, [filters]);
+  }, [activeProfiles.length, filters]);
 
   const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.incidentId)), [favorites]);
 
   const updateFilters = (next: FilterState) => {
     setFilters(next);
     storage.saveFilters(next);
+  };
+
+  const handleSaveProfile = (name: string) => {
+    const clean = name.trim().slice(0, 40);
+    if (!clean) return;
+    const newProfile: SavedFilterProfile = {
+      id: `prof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      enabled: true,
+      filters: {
+        disciplines: [...filters.disciplines],
+        priorities: [...filters.priorities],
+        province: filters.province,
+        region: filters.region,
+        city: filters.city,
+        capcodeQuery: filters.capcodeQuery,
+        searchQuery: filters.searchQuery,
+        radiusKm: filters.radiusKm,
+        centerLat: filters.centerLat,
+        centerLon: filters.centerLon,
+        centerLabel: filters.centerLabel,
+        useLiveLocation: Boolean(filters.useLiveLocation),
+      },
+      createdAt: Date.now(),
+    };
+    const next = [newProfile, ...filterProfiles];
+    setFilterProfiles(next);
+    storage.saveFilterProfiles(next);
+  };
+
+  const handleToggleProfile = (id: string) => {
+    const next = filterProfiles.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p));
+    setFilterProfiles(next);
+    storage.saveFilterProfiles(next);
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    const next = filterProfiles.filter((p) => p.id !== id);
+    setFilterProfiles(next);
+    storage.saveFilterProfiles(next);
   };
 
   const toggleFavorite = async (incident: Incident) => {
@@ -1062,7 +1174,15 @@ export default function App() {
               updatedAt: Date.now(),
             }}
             sourceLabel={airToast.sourceLabel}
-            detailLine={airToast.detailLine}
+            onOpen={
+              airToast.incident
+                ? () => {
+                    const inc = airToast.incident!;
+                    setAirToast(null);
+                    handleOpenRitHud(inc);
+                  }
+                : undefined
+            }
             onDismiss={() => setAirToast(null)}
           />
         )}
@@ -1101,6 +1221,10 @@ export default function App() {
                 sourceStatuses={sourceStatuses}
                 filters={filters}
                 onUpdateFilters={updateFilters}
+                activeProfilesCount={activeProfiles.length}
+                proximityRadiusKm={proximityRadiusKm}
+                proximityLiveActive={needsFilterLiveLocation}
+                onOpenFilters={() => handleSelectTab('filters')}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={toggleFavorite}
                 onOpenRitHud={handleOpenRitHud}
@@ -1144,6 +1268,11 @@ export default function App() {
             <FiltersView
               filters={filters}
               onUpdate={updateFilters}
+              profiles={filterProfiles}
+              onSaveProfile={handleSaveProfile}
+              onToggleProfile={handleToggleProfile}
+              onDeleteProfile={handleDeleteProfile}
+              liveLocationError={needsFilterLiveLocation ? locationError : null}
               isDark={isDark}
               matchingCount={filteredIncidents.length}
             />

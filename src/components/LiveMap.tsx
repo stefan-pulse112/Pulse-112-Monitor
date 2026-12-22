@@ -2,12 +2,13 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { Incident, RouteEstimate } from '../types/pulse';
 import { DISCIPLINE_META, getDisciplineHex, getPriorityHex } from '../lib/theme';
-import { resolveApproxCoords } from '../lib/geo';
+import { formatAlertTitle, resolveApproxCoords } from '../lib/geo';
 
 interface LiveMapProps {
   incidents: Incident[];
   selectedIncidentId: string | null;
   onSelectIncident?: (incident: Incident) => void;
+  onOpenDetails?: (incident: Incident) => void;
   isDark: boolean;
   radiusKm?: number;
   centerLat?: number;
@@ -21,6 +22,7 @@ export function LiveMap({
   incidents,
   selectedIncidentId,
   onSelectIncident,
+  onOpenDetails,
   isDark,
   radiusKm = 0,
   centerLat = 52.0907,
@@ -34,6 +36,8 @@ export function LiveMap({
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const onSelectRef = useRef(onSelectIncident);
   onSelectRef.current = onSelectIncident;
+  const onOpenDetailsRef = useRef(onOpenDetails);
+  onOpenDetailsRef.current = onOpenDetails;
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -211,7 +215,7 @@ export function LiveMap({
         fillOpacity: isSelected ? 1 : 0.88,
       });
 
-      const metaLabel = DISCIPLINE_META[inc.discipline]?.label || 'Overig';
+      const metaLabel = inc.subLabel || DISCIPLINE_META[inc.discipline]?.label || 'Overig';
       const cityDisplay =
         inc.city && !['nederland', 'onbekend'].includes(inc.city.trim().toLowerCase())
           ? inc.city
@@ -228,7 +232,7 @@ export function LiveMap({
       popupContainer.appendChild(kicker);
 
       const summary = document.createElement('div');
-      summary.textContent = inc.title || inc.readableSummary || 'P2000 melding';
+      summary.textContent = formatAlertTitle(inc.title || inc.readableSummary || 'P2000 melding', inc.street, inc.city);
       summary.style.fontSize = '12px';
       summary.style.marginTop = '3px';
       summary.style.lineHeight = '1.35';
@@ -240,6 +244,27 @@ export function LiveMap({
       loc.style.opacity = '0.72';
       loc.style.marginTop = '4px';
       popupContainer.appendChild(loc);
+
+      if (onOpenDetailsRef.current) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Bekijk melding →';
+        btn.style.marginTop = '8px';
+        btn.style.width = '100%';
+        btn.style.padding = '6px 10px';
+        btn.style.borderRadius = '8px';
+        btn.style.border = 'none';
+        btn.style.cursor = 'pointer';
+        btn.style.fontSize = '11px';
+        btn.style.fontWeight = '700';
+        btn.style.backgroundColor = isDark ? '#F1F2F4' : '#181A1F';
+        btn.style.color = isDark ? '#111317' : '#FFFFFF';
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          onOpenDetailsRef.current?.(inc);
+        });
+        popupContainer.appendChild(btn);
+      }
 
       marker.bindPopup(popupContainer);
       marker.on('click', () => {

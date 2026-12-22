@@ -5,6 +5,7 @@ import { DISCIPLINE_META, getDisciplineHex, getPriorityHex } from '../lib/theme'
 import {
   buildGoogleMapsUrl,
   displayAddress,
+  formatAlertTitle,
   getSecondarySummary,
   hasKnownAddress,
 } from '../lib/geo';
@@ -64,21 +65,25 @@ function SwipeFavoriteCard({
   const [savedToast, setSavedToast] = useState(false);
   const [offsetX, setOffsetX] = useState(0);
   const startXRef = useRef<number | null>(null);
+  const movedRef = useRef(false);
 
   const discColor = getDisciplineHex(item.discipline, isDark);
   const prioColor = getPriorityHex(item.priority, isDark);
   const discLabel = DISCIPLINE_META[item.discipline]?.label || 'Overig';
-  const secondary = getSecondarySummary(item.title, item.readableSummary);
+  const niceTitle = formatAlertTitle(item.title || item.readableSummary, item.street, item.city);
+  const secondary = getSecondarySummary(niceTitle, item.readableSummary);
   const knownAddr = hasKnownAddress(item);
   const mapsUrl = knownAddr ? buildGoogleMapsUrl(item) : '';
 
   const handleTouchStart = (e: React.TouchEvent) => {
     startXRef.current = e.touches[0].clientX;
+    movedRef.current = false;
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (startXRef.current === null) return;
     const dx = e.touches[0].clientX - startXRef.current;
+    if (Math.abs(dx) > 10) movedRef.current = true;
     if (dx < 0) {
       setOffsetX(Math.max(-110, dx));
     } else {
@@ -119,6 +124,21 @@ function SwipeFavoriteCard({
 
       {/* Foreground Card */}
       <article
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (movedRef.current) {
+            movedRef.current = false;
+            return;
+          }
+          onOpenRitHud(favoriteToIncident(item));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenRitHud(favoriteToIncident(item));
+          }
+        }}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -126,7 +146,7 @@ function SwipeFavoriteCard({
           transform: `translateX(${offsetX}px)`,
           transition: startXRef.current === null ? 'transform 180ms cubic-bezier(0.16,1,0.3,1)' : 'none',
         }}
-        className="relative p112-surface border p112-border rounded-2xl p-4"
+        className="relative p112-surface border p112-border rounded-2xl p-4 cursor-pointer"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -142,7 +162,7 @@ function SwipeFavoriteCard({
               <span className="font-mono-data p112-text-muted">{item.timeDisplay}</span>
             </div>
             <h2 className="text-sm font-semibold p112-text mt-1 leading-snug">
-              {item.title || item.readableSummary}
+              {niceTitle}
             </h2>
             {secondary && (
               <p className="text-xs p112-text-muted mt-0.5 leading-snug">{secondary}</p>
@@ -154,7 +174,10 @@ function SwipeFavoriteCard({
           </div>
           <button
             type="button"
-            onClick={() => onDelete(item.incidentId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(item.incidentId);
+            }}
             aria-label="Verwijder favoriet"
             className="shrink-0 w-10 h-10 -mr-1.5 -mt-1.5 rounded-xl flex items-center justify-center hover:opacity-80 active:scale-[0.94] transition-transform"
             style={{ color: 'var(--p112-prio1)' }}
@@ -164,7 +187,10 @@ function SwipeFavoriteCard({
         </div>
 
         {/* Personal Note */}
-        <div className="mt-3 pt-3 border-t p112-border">
+        <div
+          className="mt-3 pt-3 border-t p112-border"
+          onClick={(e) => e.stopPropagation()}
+        >
           <label className="block text-[11px] font-medium p112-text-muted mb-1">
             Persoonlijke notitie
           </label>
@@ -188,7 +214,7 @@ function SwipeFavoriteCard({
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-2 flex-wrap">
+        <div className="mt-3 flex items-center gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             onClick={() => onOpenRitHud(favoriteToIncident(item))}

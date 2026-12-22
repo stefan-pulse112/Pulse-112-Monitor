@@ -38,6 +38,7 @@ export interface Incident {
   callSigns: string[];
   groupedRawMessages?: string[];
   sources?: string[];
+  subLabel?: string;
   sourceName: string;
   sourceUrl: string;
 }
@@ -91,6 +92,7 @@ export interface FilterState {
   centerLat: number;
   centerLon: number;
   centerLabel: string;
+  useLiveLocation?: boolean;
   feedSource:
     | 'combined'
     | 'all'
@@ -99,6 +101,28 @@ export interface FilterState {
     | 'ambulance'
     | 'politie'
     | 'knrm';
+}
+
+export interface SavedFilterProfile {
+  id: string;
+  name: string;
+  enabled: boolean;
+  filters: Pick<
+    FilterState,
+    | 'disciplines'
+    | 'priorities'
+    | 'province'
+    | 'region'
+    | 'city'
+    | 'capcodeQuery'
+    | 'searchQuery'
+    | 'radiusKm'
+    | 'centerLat'
+    | 'centerLon'
+    | 'centerLabel'
+    | 'useLiveLocation'
+  >;
+  createdAt: number;
 }
 
 export interface StationInfo {

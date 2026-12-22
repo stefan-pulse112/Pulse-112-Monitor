@@ -151,10 +151,109 @@ function stripHtml(raw: string): string {
     .trim();
 }
 
+const S_ZULU_RE =
+  /\b(politie\s*zulu|zulu|zxp\s*\d*|ph-px[a-z]|politieheli(?:kopter)?|luchtvaartpolitie)\b/i;
+const S_HELI_CALLSIGN_RE = /\b(13[-\s]?991|17[-\s]?992|08[-\s]?993|01[-\s]?994)\b/;
+const S_MMT_AUTO_CALLSIGN_RE = /\b(13[-\s]?901|17[-\s]?902|17[-\s]?901|08[-\s]?903|01[-\s]?904)\b/;
+const S_AIR_GENERAL_RE =
+  /\b(mmt|lifeliner|life-liner|traumaheli(?:kopter)?|medic\s?01|luchtsteun|mobiel\s+medisch)\b/i;
+const S_MMT_AUTO_EXPLICIT_RE =
+  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+niet\s+beschikbaar)\b/i;
+const S_MMT_AUTO_PLAIN_RE = /\bmmt[\s-]+auto\b/i;
+const S_INCIDENT_AUTO_FP_RE =
+  /\bmmt[\s-]+auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b/i;
+
+function sClassifyAirSupport(text: string): { kind: 'zulu' | 'heli' | 'mmt_auto' | 'none'; label?: string } {
+  if (S_ZULU_RE.test(text)) return { kind: 'zulu', label: 'Politie Zulu' };
+  if (S_HELI_CALLSIGN_RE.test(text)) return { kind: 'heli' };
+  if (S_MMT_AUTO_CALLSIGN_RE.test(text)) return { kind: 'mmt_auto', label: 'MMT-auto' };
+  if (S_AIR_GENERAL_RE.test(text) || AIR_SUPPORT_TEXT_RE.test(text)) {
+    if (S_MMT_AUTO_EXPLICIT_RE.test(text)) return { kind: 'mmt_auto', label: 'MMT-auto' };
+    if (S_MMT_AUTO_PLAIN_RE.test(text) && !S_INCIDENT_AUTO_FP_RE.test(text)) {
+      return { kind: 'mmt_auto', label: 'MMT-auto' };
+    }
+    return { kind: 'heli' };
+  }
+  return { kind: 'none' };
+}
+
+const S_UPPER_CODES = new Set([
+  'a0', 'a1', 'a2', 'b1', 'b2', 'p1', 'p2', 'p3',
+  'mmt', 'oms', 'pac', 'hv', 'brw', 'ambu', 'pol',
+  'ovd', 'hofd', 'knrm', 'ts', 'rv', 'hw', 'al', 'db', 'wo', 'co',
+  'ibgs', 'ags', 'sigma', 'vws', 'aed', 'cpr', 'rit', 'bon',
+]);
+
+const S_CAP_KEYWORDS: Record<string, string> = {
+  prio: 'Prio',
+  lifeliner: 'Lifeliner',
+  zulu: 'Zulu',
+  woningbrand: 'Woningbrand',
+  buitenbrand: 'Buitenbrand',
+  voertuigbrand: 'Voertuigbrand',
+  autobrand: 'Autobrand',
+  schoorsteenbrand: 'Schoorsteenbrand',
+  containerbrand: 'Containerbrand',
+  bermbrand: 'Bermbrand',
+  gebouwbrand: 'Gebouwbrand',
+  industriebrand: 'Industriebrand',
+  bosbrand: 'Bosbrand',
+  reanimatie: 'Reanimatie',
+  brandweer: 'Brandweer',
+  ambulance: 'Ambulance',
+  politie: 'Politie',
+  traumaheli: 'Traumaheli',
+  ongeval: 'Ongeval',
+  aanrijding: 'Aanrijding',
+  steekpartij: 'Steekpartij',
+  stormschade: 'Stormschade',
+  gaslucht: 'Gaslucht',
+  wateroverlast: 'Wateroverlast',
+  stankoverlast: 'Stankoverlast',
+  assistentie: 'Assistentie',
+  nacontrole: 'Nacontrole',
+  meting: 'Meting',
+  medic: 'Medic',
+};
+
+function sFormatAlertTitle(raw: string, street?: string, city?: string): string {
+  let text = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  text = text.replace(/\b([a-z]{2,4})-(\d{2}|[bgpz])\b/gi, (_, p1: string, p2: string) =>
+    `${p1.toUpperCase()}-${p2.toUpperCase()}`
+  );
+  text = text.replace(/\b([an])(\d{1,3})\b/gi, (_, p1: string, p2: string) =>
+    `${p1.toUpperCase()}${p2}`
+  );
+  text = text.replace(/\b([a-zA-ZÀ-ÿ0-9]+)\b/g, (word) => {
+    const lower = word.toLowerCase();
+    if (S_UPPER_CODES.has(lower)) return word.toUpperCase();
+    if (S_CAP_KEYWORDS[lower]) return S_CAP_KEYWORDS[lower];
+    return word;
+  });
+  const places = [street, city]
+    .map((p) => (p || '').trim())
+    .filter((p) => p.length >= 2 && p.toLowerCase() !== 'nederland' && p.toLowerCase() !== 'onbekend');
+  for (const place of places) {
+    const nice = place.charAt(0).toUpperCase() + place.slice(1);
+    const esc = place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[\\s(\\[,:;\\-—·/])${esc}(?=$|[\\s)\\],:;\\-—·/])`, 'gi');
+    text = text.replace(re, (_, prefix: string) => `${prefix}${nice}`);
+  }
+  text = text.replace(/(^|[\(\[:\-·—]\s*)([a-zà-ÿ])/g, (_, prefix: string, ch: string) =>
+    `${prefix}${ch.toUpperCase()}`
+  );
+  return text;
+}
+
 function detectDiscipline(text: string, fallback?: string): string {
   const lower = text.toLowerCase();
-  if (AIR_SUPPORT_TEXT_RE.test(text) || /(traumaheli|lifeliner|life-liner|mmt|mobiel medisch|heli\b)/.test(lower)) {
+  const air = sClassifyAirSupport(text);
+  if (air.kind === 'zulu' || air.kind === 'heli') {
     return 'TRAUMAHELI';
+  }
+  if (air.kind === 'mmt_auto') {
+    return 'AMBULANCE';
   }
   if (/(knrm|kustwacht|reddingboot|reddingsbrigade)/.test(lower)) return 'KNRM';
   if (
@@ -460,6 +559,7 @@ export interface ParsedIncident {
   callSigns: string[];
   groupedRawMessages?: string[];
   sources?: string[];
+  subLabel?: string;
   sourceName: string;
   sourceUrl: string;
 }
@@ -488,6 +588,7 @@ function buildIncident(params: {
   if (!rawTitle && !rawDesc) return null;
 
   const fullText = `${rawTitle} ${rawDesc}`;
+  const airClass = sClassifyAirSupport(fullText);
   const discipline = detectDiscipline(fullText, params.defaultDiscipline);
   const { priority, priorityCode } = detectPriority(fullText, discipline);
   const capcodes = extractCapcodes(fullText);
@@ -497,6 +598,11 @@ function buildIncident(params: {
     rawDesc
   );
   const { region, province } = inferRegionProvince(`${rawTitle} ${rawDesc} ${city} ${municipality}`);
+  const formattedTitle = sFormatAlertTitle(
+    rawTitle || readableSummary.slice(0, 120),
+    street,
+    city
+  );
 
   const parsedTime = params.pubDateStr ? Date.parse(params.pubDateStr) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
@@ -514,7 +620,7 @@ function buildIncident(params: {
 
   return {
     incidentId,
-    title: rawTitle || readableSummary.slice(0, 120),
+    title: formattedTitle || rawTitle || readableSummary.slice(0, 120),
     readableSummary: readableSummary || '',
     rawMessage: rawDesc || rawTitle,
     discipline,
@@ -533,6 +639,7 @@ function buildIncident(params: {
     exactLocation,
     capcodes,
     callSigns,
+    ...(airClass.label ? { subLabel: airClass.label } : {}),
     sourceName: params.sourceName,
     sourceUrl: safeUrl,
   };
@@ -798,8 +905,10 @@ function sIsKnownCity(city?: string): boolean {
 }
 
 function sIsAirSupport(inc: ParsedIncident): boolean {
-  if (inc.discipline === 'TRAUMAHELI') return true;
-  return AIR_SUPPORT_TEXT_RE.test(`${inc.title || ''} ${inc.readableSummary || ''} ${inc.rawMessage || ''}`);
+  const res = sClassifyAirSupport(
+    `${inc.title || ''} ${inc.readableSummary || ''} ${inc.rawMessage || ''} ${(inc.callSigns || []).join(' ')}`
+  );
+  return res.kind === 'zulu' || res.kind === 'heli';
 }
 
 function sNormStreet(raw?: string): string {
@@ -948,7 +1057,9 @@ function sDeduplicate(items: ParsedIncident[]): ParsedIncident[] {
         sources,
         sourceName: sources.join(' + '),
         sourceUrl: base.sourceUrl || inc.sourceUrl,
+        ...(base.subLabel || inc.subLabel ? { subLabel: base.subLabel || inc.subLabel } : {}),
       };
+      merged.title = sFormatAlertTitle(merged.title, merged.street, merged.city);
       clusters[hit] = merged;
       metas[hit] = {
         fp: sFingerprint(merged),
