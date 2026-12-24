@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import {
+  BatteryCharging,
   Bell,
   BellOff,
   CheckCircle2,
   Download,
   ExternalLink,
+  Layers,
   LogIn,
   LogOut,
   MessageCircle,
@@ -20,8 +22,9 @@ import {
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { BetaFeedback, ChangelogEntry, PushPrefs, ThemeMode } from '../types/pulse';
-import { APP_VERSION_NAME, PRIMARY_ADMIN_EMAIL } from '../lib/storage';
+import { APP_VERSION_CODE, APP_VERSION_NAME, PRIMARY_ADMIN_EMAIL } from '../lib/storage';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useWebPush } from '../hooks/useWebPush';
 
 interface SystemViewProps {
   themeMode: ThemeMode;
@@ -29,6 +32,7 @@ interface SystemViewProps {
   pushPrefs: PushPrefs;
   onTogglePushEnabled: () => void;
   onTogglePushSound: () => void;
+  onToggleInAppBanners: () => void;
   changelog: ChangelogEntry[];
   onSubmitFeedback: (category: BetaFeedback['category'], message: string, region: string) => Promise<void>;
   defaultRegion: string;
@@ -53,6 +57,7 @@ export function SystemView({
   pushPrefs,
   onTogglePushEnabled,
   onTogglePushSound,
+  onToggleInAppBanners,
   changelog,
   onSubmitFeedback,
   defaultRegion,
@@ -65,6 +70,8 @@ export function SystemView({
   syncError,
 }: SystemViewProps) {
   const { isInstallable, isInstalled, install } = usePWAInstall();
+  const webPush = useWebPush();
+  const inAppBannersOn = Boolean(pushPrefs.inAppBanners);
   const [fbCategory, setFbCategory] = useState<BetaFeedback['category']>('idee');
   const [fbMessage, setFbMessage] = useState('');
   const [fbRegion, setFbRegion] = useState(defaultRegion || 'Nederland');
@@ -300,6 +307,104 @@ export function SystemView({
             </button>
           </div>
 
+          <div className="flex items-center justify-between gap-3 pt-3 border-t p112-border">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Layers className="w-4 h-4 p112-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold p112-text">Live melding-banner tonen in de app</p>
+                <p className="text-[11px] p112-text-muted leading-snug mt-0.5">
+                  Standaard uit zodat de feed rustig blijft. Belangrijke beheermeldingen blijven wel zichtbaar.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={inAppBannersOn}
+              aria-label="Live melding-banner tonen in de app"
+              disabled={!pushPrefs.enabled}
+              onClick={onToggleInAppBanners}
+              className={`shrink-0 w-11 h-6 rounded-full p-0.5 transition-colors disabled:opacity-45 ${
+                inAppBannersOn && pushPrefs.enabled
+                  ? 'p112-primary-bg'
+                  : 'p112-surface-variant border p112-border'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full transition-transform ${
+                  inAppBannersOn && pushPrefs.enabled
+                    ? 'translate-x-5 bg-[var(--p112-primary-text)]'
+                    : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Server Web Push (achtergrond) */}
+          <div className="pt-3 border-t p112-border space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold p112-text">Achtergrond-push (Web Push)</p>
+              <span
+                className="text-[11px] font-semibold"
+                style={{ color: webPush.subscribed ? 'var(--p112-live)' : 'var(--p112-text-muted)' }}
+              >
+                {webPush.subscribed ? 'Actief' : webPush.configured ? 'Uit' : 'Niet geconfigureerd'}
+              </span>
+            </div>
+            <p className="text-[11px] p112-text-muted leading-relaxed">
+              {webPush.configured
+                ? 'Ontvang meldingen ook wanneer de app gesloten is op dit apparaat.'
+                : 'Live meldingen werken automatisch zolang de app geopend of actief is. Voor push bij volledig gesloten app moet de server voorzien zijn van VAPID-sleutels.'}
+            </p>
+            {webPush.supported && webPush.configured && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={webPush.busy || !pushPrefs.enabled}
+                  onClick={() => void (webPush.subscribed ? webPush.unsubscribe() : webPush.subscribe())}
+                  className="flex-1 min-h-[40px] px-3 rounded-xl p112-primary-bg text-xs font-semibold disabled:opacity-50"
+                >
+                  {webPush.busy
+                    ? 'Bezig…'
+                    : webPush.subscribed
+                      ? 'Uitschakelen'
+                      : 'Activeer op dit apparaat'}
+                </button>
+                {webPush.subscribed && (
+                  <button
+                    type="button"
+                    disabled={webPush.busy}
+                    onClick={() => void webPush.sendTest()}
+                    className="min-h-[40px] px-3 rounded-xl p112-surface-variant border p112-border p112-text text-xs font-semibold disabled:opacity-50"
+                  >
+                    Test
+                  </button>
+                )}
+              </div>
+            )}
+            {webPush.statusText && (
+              <p className="text-[11px] p112-text-muted">{webPush.statusText}</p>
+            )}
+          </div>
+
+          {/* Tip / uitleg achtergrondmeldingen iOS & Android */}
+          <div className="pt-3 border-t p112-border space-y-2 rounded-xl">
+            <div className="flex items-center gap-2">
+              <BatteryCharging className="w-4 h-4 p112-text-muted shrink-0" aria-hidden="true" />
+              <p className="text-xs font-semibold p112-text">Tip: betrouwbare meldingen op de achtergrond</p>
+            </div>
+            <ul className="space-y-1.5 text-[11px] p112-text-muted leading-relaxed pl-1">
+              <li>
+                <strong className="p112-text">iPhone / iOS (16.4+):</strong> open in Safari, tik op{' '}
+                <strong className="p112-text">Deel → Zet op beginscherm</strong> en open de app vanaf je beginscherm om pushmeldingen te kunnen ontvangen.
+              </li>
+              <li>
+                <strong className="p112-text">Android:</strong> zet batterijbeperking voor je browser of de Pulse 112-app op{' '}
+                <strong className="p112-text">Geen beperkingen</strong> (Instellingen → Apps → Batterij) zodat live updates niet worden gepauzeerd.
+              </li>
+            </ul>
+          </div>
+
           {typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'denied' && (
             <p className="text-[11px] pt-1" style={{ color: 'var(--p112-prio1)' }}>
               Meldingen zijn geblokkeerd in je browserinstellingen. Sta ze handmatig toe voor browsernotificaties.
@@ -470,6 +575,13 @@ export function SystemView({
             </a>
           </div>
         </section>
+
+        {/* Version footer directly below Community */}
+        <footer className="pt-1 pb-2 text-center">
+          <p className="text-[11px] font-medium p112-text-muted font-mono-data">
+            Pulse 112 Monitor • v{APP_VERSION_NAME} (build {APP_VERSION_CODE})
+          </p>
+        </footer>
       </div>
     </div>
   );

@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { LocateFixed, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { Discipline, FilterState, SavedFilterProfile } from '../types/pulse';
+import { useMemo, useState } from 'react';
+import { LocateFixed, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { Discipline, FilterState, Incident, SavedFilterProfile } from '../types/pulse';
 import { MONITOR_DISCIPLINES, DISCIPLINE_META, getDisciplineHex } from '../lib/theme';
 import { NL_PROVINCES, NL_REGIONS } from '../lib/geo';
+import { buildMunicipalityOptions, splitCityList } from '../lib/municipalities';
 import { DEFAULT_FILTERS } from '../lib/storage';
 
 interface FiltersViewProps {
@@ -15,6 +16,7 @@ interface FiltersViewProps {
   liveLocationError?: string | null;
   isDark: boolean;
   matchingCount: number;
+  liveIncidents?: Incident[];
 }
 
 const FEED_OPTIONS: Array<{ id: FilterState['feedSource']; label: string }> = [
@@ -44,12 +46,59 @@ export function FiltersView({
   liveLocationError,
   isDark,
   matchingCount,
+  liveIncidents = [],
 }: FiltersViewProps) {
   const [locating, setLocating] = useState(false);
   const [locMsg, setLocMsg] = useState('');
   const [profileName, setProfileName] = useState('');
+  const [citySearch, setCitySearch] = useState('');
+  const [cityPickerOpen, setCityPickerOpen] = useState(false);
 
   const activeProfilesCount = profiles.filter((p) => p.enabled).length;
+
+  const selectedCities = useMemo(() => splitCityList(filters.city), [filters.city]);
+  const selectedCitySet = useMemo(
+    () => new Set(selectedCities.map((c) => c.toLowerCase())),
+    [selectedCities]
+  );
+
+  const allMunicipalityOptions = useMemo(
+    () => buildMunicipalityOptions(filters.province, filters.region, liveIncidents),
+    [filters.province, filters.region, liveIncidents]
+  );
+
+  const filteredMunicipalities = useMemo(() => {
+    const q = citySearch.trim().toLowerCase();
+    const list = q
+      ? allMunicipalityOptions.filter((name) => name.toLowerCase().includes(q))
+      : allMunicipalityOptions;
+    return list.slice(0, 60);
+  }, [allMunicipalityOptions, citySearch]);
+
+  const trimmedCitySearch = citySearch.trim();
+  const exactMatchExists = useMemo(() => {
+    const low = trimmedCitySearch.toLowerCase();
+    if (!low) return true;
+    return allMunicipalityOptions.some((name) => name.toLowerCase() === low);
+  }, [allMunicipalityOptions, trimmedCitySearch]);
+
+  const addCityToken = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    if (selectedCitySet.has(clean.toLowerCase())) {
+      setCitySearch('');
+      return;
+    }
+    const next = [...selectedCities, clean].join(', ');
+    onUpdate({ ...filters, city: next });
+    setCitySearch('');
+  };
+
+  const removeCityToken = (name: string) => {
+    const low = name.toLowerCase();
+    const next = selectedCities.filter((c) => c.toLowerCase() !== low).join(', ');
+    onUpdate({ ...filters, city: next });
+  };
 
   const handleAddProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,17 +375,130 @@ export function FiltersView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] p112-text-muted mb-1">Gemeente / plaats</label>
-              <input
-                type="text"
-                value={filters.city}
-                onChange={(e) => onUpdate({ ...filters, city: e.target.value })}
-                placeholder="Bijv. Rotterdam, Zwolle"
-                className="w-full h-11 px-3 rounded-xl p112-surface-variant border p112-border text-sm p112-text placeholder:text-[var(--p112-text-muted)]"
-              />
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-[11px] p112-text-muted">
+                  Gemeente / plaats ({allMunicipalityOptions.length} beschikbaar)
+                </label>
+                {selectedCities.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ ...filters, city: '' })}
+                    className="text-[11px] font-semibold p112-text-muted hover:opacity-80"
+                  >
+                    Wis alles
+                  </button>
+                )}
+              </div>
+
+              {selectedCities.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedCities.map((city) => (
+                    <span
+                      key={city}
+                      className="h-7 pl-2.5 pr-1 rounded-full p112-primary-bg text-[11px] font-semibold inline-flex items-center gap-1"
+                    >
+                      <span>{city}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeCityToken(city)}
+                        aria-label={`Verwijder ${city}`}
+                        className="w-5 h-5 rounded-full flex items-center justify-center hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="relative">
+                <Search
+                  className="w-4 h-4 p112-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={citySearch}
+                  onFocus={() => setCityPickerOpen(true)}
+                  onChange={(e) => {
+                    setCitySearch(e.target.value);
+                    setCityPickerOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && trimmedCitySearch) {
+                      e.preventDefault();
+                      addCityToken(trimmedCitySearch);
+                    }
+                  }}
+                  placeholder="Zoek gemeente of typ een plaatsnaam…"
+                  className="w-full h-11 pl-9 pr-9 rounded-xl p112-surface-variant border p112-border text-sm p112-text placeholder:text-[var(--p112-text-muted)]"
+                />
+                {citySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCitySearch('')}
+                    aria-label="Zoekveld wissen"
+                    className="w-8 h-8 absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center justify-center p112-text-muted animate-p112-icon"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {(cityPickerOpen || trimmedCitySearch.length > 0) && (
+                <div className="rounded-xl p112-surface-variant border p112-border p-2 space-y-2 animate-p112-banner">
+                  {trimmedCitySearch && !exactMatchExists && (
+                    <button
+                      type="button"
+                      onClick={() => addCityToken(trimmedCitySearch)}
+                      className="w-full min-h-[38px] px-3 rounded-lg p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Gebruik &lsquo;{trimmedCitySearch}&rsquo; als gemeente / plaats</span>
+                    </button>
+                  )}
+
+                  {filteredMunicipalities.length === 0 ? (
+                    <p className="text-[11px] p112-text-muted px-2 py-1">
+                      Geen vaste gemeente gevonden voor &lsquo;{trimmedCitySearch}&rsquo;. Gebruik de knop hierboven om deze plaatsnaam toch toe te voegen.
+                    </p>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {filteredMunicipalities.map((name) => {
+                        const isPicked = selectedCitySet.has(name.toLowerCase());
+                        return (
+                          <button
+                            key={name}
+                            type="button"
+                            onClick={() => (isPicked ? removeCityToken(name) : addCityToken(name))}
+                            className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium text-left truncate border transition-colors ${
+                              isPicked
+                                ? 'p112-primary-bg border-transparent font-semibold'
+                                : 'p112-surface p112-text p112-border hover:opacity-85'
+                            }`}
+                          >
+                            {name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end pt-1 border-t p112-border">
+                    <button
+                      type="button"
+                      onClick={() => setCityPickerOpen(false)}
+                      className="text-[11px] font-semibold p112-text-muted px-2 py-1"
+                    >
+                      Sluiten
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
+
             <div>
               <label className="block text-[11px] p112-text-muted mb-1">Capcodes (komma-gescheiden)</label>
               <input

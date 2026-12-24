@@ -1,16 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
   Map as MapIcon,
   MapPin,
+  Maximize2,
+  Minimize2,
+  Monitor as MonitorIcon,
+  Moon,
   Navigation,
   RefreshCw,
   Route as RouteIcon,
   Search,
+  Sun,
   X,
 } from 'lucide-react';
-import { Discipline, FilterState, Incident, SourceStatus } from '../types/pulse';
+import { Discipline, FilterState, Incident, SourceStatus, ThemeMode } from '../types/pulse';
 import {
   DISCIPLINE_META,
   MONITOR_DISCIPLINES,
@@ -40,12 +47,15 @@ interface MonitorViewProps {
   activeProfilesCount?: number;
   proximityRadiusKm?: number;
   proximityLiveActive?: boolean;
+  filterChipLabel?: string | null;
   onOpenFilters?: () => void;
   favoriteIds: Set<string>;
   onToggleFavorite: (incident: Incident) => void;
   onOpenRitHud: (incident: Incident) => void;
   onRefresh: () => void;
   isDark: boolean;
+  themeMode?: ThemeMode;
+  onCycleTheme?: () => void;
   announcementBanner?: string;
 }
 
@@ -62,18 +72,68 @@ export function MonitorView({
   activeProfilesCount = 0,
   proximityRadiusKm = 0,
   proximityLiveActive = false,
+  filterChipLabel,
   onOpenFilters,
   favoriteIds,
   onToggleFavorite,
   onOpenRitHud,
   onRefresh,
   isDark,
+  themeMode = 'system',
+  onCycleTheme,
   announcementBanner,
 }: MonitorViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'feed' | 'map'>('feed');
+  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 260);
+    return () => window.clearTimeout(t);
+  }, [mapCollapsed, mapExpanded]);
 
   const nowMillis = useMemo(() => Date.now(), [incidents, lastUpdatedAt]);
+
+  // Animate newly arriving alert cards without re-animating the entire list on mount
+  const knownIdsRef = useRef<Set<string> | null>(null);
+  const [newIds, setNewIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (knownIdsRef.current === null) {
+      if (incidents.length > 0) {
+        knownIdsRef.current = new Set(incidents.map((i) => i.incidentId));
+      }
+      return;
+    }
+    const fresh: string[] = [];
+    for (const inc of incidents) {
+      if (!knownIdsRef.current.has(inc.incidentId)) {
+        knownIdsRef.current.add(inc.incidentId);
+        fresh.push(inc.incidentId);
+      }
+    }
+    if (fresh.length > 0) {
+      setNewIds((prev) => {
+        const next = new Set(prev);
+        for (const id of fresh) next.add(id);
+        return next;
+      });
+      const timer = window.setTimeout(() => {
+        setNewIds((prev) => {
+          const next = new Set(prev);
+          for (const id of fresh) next.delete(id);
+          return next;
+        });
+      }, 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [incidents]);
+
+  const ThemeIcon = themeMode === 'dark' ? Moon : themeMode === 'light' ? Sun : MonitorIcon;
+  const themeLabel =
+    themeMode === 'dark' ? 'Donker thema' : themeMode === 'light' ? 'Licht thema' : 'Systeemthema';
 
   const toggleQuickDiscipline = (d: Discipline) => {
     const exists = filters.disciplines.includes(d);
@@ -101,17 +161,42 @@ export function MonitorView({
 
         <div className="flex items-center gap-2 shrink-0">
           <span
-            className="text-[11px] font-semibold whitespace-nowrap font-mono-data"
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap font-mono-data"
             style={{ color: error ? 'var(--p112-prio1)' : 'var(--p112-live)' }}
           >
+            <span className="relative flex w-2.5 h-2.5 items-center justify-center" aria-hidden="true">
+              {!error && (
+                <span
+                  className="animate-p112-radar absolute inset-0 rounded-full"
+                  style={{ backgroundColor: 'var(--p112-live)' }}
+                />
+              )}
+              <span
+                className="relative w-2 h-2 rounded-full"
+                style={{ backgroundColor: error ? 'var(--p112-prio1)' : 'var(--p112-live)' }}
+              />
+            </span>
             {error ? 'Offline' : 'Live'}
           </span>
+
+          {onCycleTheme && (
+            <button
+              type="button"
+              onClick={onCycleTheme}
+              aria-label={`${themeLabel} — wissel thema`}
+              title={themeLabel}
+              className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.94] transition-transform"
+            >
+              <ThemeIcon key={themeMode} className="w-4 h-4 animate-p112-icon" aria-hidden="true" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onRefresh}
             disabled={loading}
             aria-label="Meldingen vernieuwen"
-            className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.95] transition-transform disabled:opacity-50"
+            className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.94] transition-transform disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -120,7 +205,7 @@ export function MonitorView({
 
       {/* Optional Announcement Banner from Admin Beheer */}
       {announcementBanner && (
-        <div className="px-4 py-2.5 p112-surface-variant border-b p112-border text-xs font-medium p112-text">
+        <div className="animate-p112-banner px-4 py-2.5 p112-surface-variant border-b p112-border text-xs font-medium p112-text">
           {announcementBanner}
         </div>
       )}
@@ -142,7 +227,7 @@ export function MonitorView({
                 type="button"
                 onClick={() => onUpdateFilters({ ...filters, searchQuery: '' })}
                 aria-label="Zoekopdracht wissen"
-                className="w-8 h-8 absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center justify-center p112-text-muted"
+                className="animate-p112-icon w-8 h-8 absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center justify-center p112-text-muted active:scale-[0.9] transition-transform"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -200,32 +285,45 @@ export function MonitorView({
           })}
         </div>
 
-        {/* Active profiles / proximity chip */}
-        {(activeProfilesCount > 0 || proximityRadiusKm > 0) && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {activeProfilesCount > 0 && (
+        {/* Active profiles / proximity summary chip */}
+        {(filterChipLabel || activeProfilesCount > 0 || proximityRadiusKm > 0) && (
+          <div className="flex items-center gap-1.5 flex-wrap animate-p112-banner">
+            {filterChipLabel ? (
               <button
                 type="button"
                 onClick={onOpenFilters}
                 className="h-7 px-2.5 rounded-full p112-primary-bg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
               >
-                {activeProfilesCount === 1
-                  ? '1 profiel actief'
-                  : `${activeProfilesCount} profielen actief`}
-              </button>
-            )}
-            {proximityRadiusKm > 0 && (
-              <button
-                type="button"
-                onClick={onOpenFilters}
-                className="h-7 px-2.5 rounded-full p112-surface border p112-border p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
-              >
                 <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {proximityLiveActive ? 'In mijn buurt · ' : 'Straal · '}
-                  {proximityRadiusKm} km
-                </span>
+                <span>{filterChipLabel}</span>
               </button>
+            ) : (
+              <>
+                {activeProfilesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenFilters}
+                    className="h-7 px-2.5 rounded-full p112-primary-bg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
+                  >
+                    {activeProfilesCount === 1
+                      ? '1 profiel actief'
+                      : `${activeProfilesCount} profielen actief`}
+                  </button>
+                )}
+                {proximityRadiusKm > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenFilters}
+                    className="h-7 px-2.5 rounded-full p112-surface border p112-border p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform"
+                  >
+                    <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {proximityLiveActive ? 'In mijn buurt · ' : 'Straal · '}
+                      {proximityRadiusKm} km
+                    </span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -275,29 +373,79 @@ export function MonitorView({
 
         {/* Main Split Layout: Map + Live Feed */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* Interactive Map Panel */}
+          {/* Interactive Map Panel (collapsible & expandable) */}
           <div
-            className={`lg:col-span-6 lg:sticky lg:top-[68px] ${
+            className={`${mapExpanded ? 'lg:col-span-12' : 'lg:col-span-6'} lg:sticky lg:top-[68px] transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
               mobileView === 'map' ? 'block' : 'hidden lg:block'
             }`}
           >
-            <div className="p112-surface border p112-border rounded-2xl overflow-hidden h-[calc(100dvh-250px)] min-h-[340px] lg:h-[calc(100dvh-215px)] max-h-[760px] relative">
-              <LiveMap
-                incidents={incidents}
-                selectedIncidentId={selectedId}
-                onSelectIncident={(inc) => setSelectedId(inc.incidentId)}
-                onOpenDetails={onOpenRitHud}
-                isDark={isDark}
-                radiusKm={filters.radiusKm}
-                centerLat={filters.centerLat}
-                centerLon={filters.centerLon}
-              />
+            <div className="p112-surface border p112-border rounded-2xl overflow-hidden">
+              <div className="px-3 py-2 border-b p112-border flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold p112-text inline-flex items-center gap-1.5">
+                  <MapIcon className="w-3.5 h-3.5 p112-text-muted" aria-hidden="true" />
+                  Live kaart
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mapCollapsed) setMapCollapsed(false);
+                      setMapExpanded((v) => !v);
+                    }}
+                    aria-label={mapExpanded ? 'Kaart verkleinen' : 'Kaart vergroten'}
+                    title={mapExpanded ? 'Verkleinen' : 'Vergroten'}
+                    className="hidden lg:inline-flex w-7 h-7 rounded-lg p112-surface-variant items-center justify-center p112-text active:scale-[0.94] transition-transform"
+                  >
+                    {mapExpanded ? (
+                      <Minimize2 key="min" className="w-3.5 h-3.5 animate-p112-icon" aria-hidden="true" />
+                    ) : (
+                      <Maximize2 key="max" className="w-3.5 h-3.5 animate-p112-icon" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapCollapsed((v) => !v)}
+                    aria-expanded={!mapCollapsed}
+                    aria-label={mapCollapsed ? 'Kaart uitklappen' : 'Kaart inklappen'}
+                    title={mapCollapsed ? 'Uitklappen' : 'Inklappen'}
+                    className="w-7 h-7 rounded-lg p112-surface-variant inline-flex items-center justify-center p112-text active:scale-[0.94] transition-transform"
+                  >
+                    {mapCollapsed ? (
+                      <ChevronDown key="open" className="w-4 h-4 animate-p112-icon" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp key="close" className="w-4 h-4 animate-p112-icon" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="p112-collapse" data-open={mapCollapsed ? 'false' : 'true'}>
+                <div className="p112-collapse-inner">
+                  <div
+                    className={`relative transition-[height] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                      mapExpanded
+                        ? 'h-[calc(100dvh-195px)] min-h-[420px] max-h-[820px]'
+                        : 'h-[calc(100dvh-290px)] min-h-[300px] lg:h-[calc(100dvh-250px)] max-h-[700px]'
+                    }`}
+                  >
+                    <LiveMap
+                      incidents={incidents}
+                      selectedIncidentId={selectedId}
+                      onSelectIncident={(inc) => setSelectedId(inc.incidentId)}
+                      onOpenDetails={onOpenRitHud}
+                      isDark={isDark}
+                      radiusKm={filters.radiusKm}
+                      centerLat={filters.centerLat}
+                      centerLon={filters.centerLon}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Live Alert Feed */}
           <div
-            className={`lg:col-span-6 space-y-2.5 ${
+            className={`${mapExpanded ? 'lg:col-span-12' : 'lg:col-span-6'} space-y-2.5 ${
               mobileView === 'feed' ? 'block' : 'hidden lg:block'
             }`}
           >
@@ -340,9 +488,9 @@ export function MonitorView({
                         onOpenRitHud(inc);
                       }
                     }}
-                    className={`p112-surface border rounded-2xl p-3.5 transition-all cursor-pointer active:scale-[0.99] ${
+                    className={`p112-surface border rounded-2xl p-3.5 transition-[transform,border-color,box-shadow] duration-200 ease-out cursor-pointer active:scale-[0.985] hover:border-[var(--p112-text-muted)] motion-reduce:transition-none ${
                       isSelected ? 'ring-1' : ''
-                    }`}
+                    } ${newIds.has(inc.incidentId) ? 'animate-p112-card' : ''}`}
                     style={{
                       borderColor: isSelected ? (inc.priority === 1 ? prioColor : discColor) : 'var(--p112-outline)',
                     }}

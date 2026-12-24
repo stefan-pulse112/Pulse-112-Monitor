@@ -149,23 +149,112 @@ html, body {
   scrollbar-width: none;
 }
 
-/* Subtle settling animation */
+/* Subtle micro-animations (<300ms, respects prefers-reduced-motion) */
 @keyframes p112SlideUp {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
 }
+
+@keyframes p112CardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes p112BannerExpand {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes p112IconPop {
+  from {
+    opacity: 0.35;
+    transform: scale(0.78) rotate(-14deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes p112RadarPing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.72;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
 .animate-p112-in {
-  animation: p112SlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: p112SlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-p112-card {
+  animation: p112CardIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-p112-banner {
+  animation: p112BannerExpand 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-p112-icon {
+  animation: p112IconPop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-p112-radar {
+  animation: p112RadarPing 1.9s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.p112-collapse {
+  display: grid;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+
+.p112-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.p112-collapse[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.p112-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-p112-in {
-    animation: none;
+  .animate-p112-in,
+  .animate-p112-card,
+  .animate-p112-banner,
+  .animate-p112-icon,
+  .animate-p112-radar {
+    animation: none !important;
+  }
+  .p112-collapse {
+    transition: none !important;
   }
 }
+

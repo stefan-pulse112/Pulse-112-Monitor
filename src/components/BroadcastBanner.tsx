@@ -63,7 +63,7 @@ export function BroadcastBanner({
               }
             : undefined
         }
-        className={`pointer-events-auto p112-surface border-2 rounded-2xl p-3.5 shadow-xl flex items-start gap-3 ${
+        className={`animate-p112-banner pointer-events-auto p112-surface border-2 rounded-2xl p-3.5 shadow-xl flex items-start gap-3 ${
           onOpen ? 'cursor-pointer active:scale-[0.99] transition-transform' : ''
         }`}
         style={{ borderColor: meta.color }}

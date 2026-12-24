@@ -169,6 +169,7 @@ export interface AirSupportPrefs {
 export interface PushPrefs {
   enabled: boolean;
   sound: boolean;
+  inAppBanners?: boolean;
 }
 
 export interface AdminBroadcast {

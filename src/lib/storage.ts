@@ -15,8 +15,8 @@ import {
 } from '../types/pulse';
 
 export const PRIMARY_ADMIN_EMAIL = 'geerdsstefan5@gmail.com';
-export const APP_VERSION_NAME = '2.4.0-pwa';
-export const APP_VERSION_CODE = 240;
+export const APP_VERSION_NAME = '1.5.4';
+export const APP_VERSION_CODE = 2;
 
 const KEYS = {
   theme: 'p112_theme',
@@ -54,6 +54,19 @@ export const DEFAULT_FILTERS: FilterState = {
 };
 
 const SEED_CHANGELOG: ChangelogEntry[] = [
+  {
+    id: 'cl-154',
+    versionLabel: 'v1.5.4',
+    dateLabel: '24 dec 2026',
+    headline: 'Gemeenten, OF-profielen & micro-animaties',
+    category: 'NEW',
+    itemTitle: 'Build 2 update',
+    description: 'Uitgebreide gemeentekiezer met zoekveld, meerdere actieve profielen + straal tegelijk, 25 regiofeeds zonder 404-fouten, schaalbare brandtitels en soepele micro-animaties.',
+    visibility: 'published',
+    createdByUid: 'admin-local',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
   {
     id: 'cl-240',
     versionLabel: 'v2.4.0',
@@ -273,10 +286,12 @@ export const storage = {
   },
 
   getPushPrefs(): PushPrefs {
-    return readJson<PushPrefs>(KEYS.pushPrefs, {
-      enabled: true,
-      sound: true,
-    });
+    const saved = readJson<Partial<PushPrefs>>(KEYS.pushPrefs, {});
+    return {
+      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
+      sound: typeof saved.sound === 'boolean' ? saved.sound : true,
+      inAppBanners: typeof saved.inAppBanners === 'boolean' ? saved.inAppBanners : false,
+    };
   },
   savePushPrefs(prefs: PushPrefs): void {
     writeJson(KEYS.pushPrefs, prefs);

@@ -10,8 +10,9 @@ import {
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleMethodNotAllowed(req, res)) return;
   const city = getQueryParam(req, 'city');
+  const regions = getQueryParam(req, 'regions');
   const disciplines = getQueryParam(req, 'disciplines');
-  const result = await fetchRssCombined({ city, disciplines });
+  const result = await fetchRssCombined({ city, regions, disciplines });
   sendJson(
     res,
     result.status,

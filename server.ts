@@ -10,6 +10,12 @@ import {
   fetchRssSingle,
   fetchStations,
 } from './api/_lib/pulseApi.js';
+import {
+  getWebPushConfig,
+  sendTestWebPush,
+  subscribeWebPush,
+  unsubscribeWebPush,
+} from './api/_lib/webPush.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,8 +34,29 @@ async function startServer() {
   app.get('/api/rss/combined', async (req: Request, res: Response) => {
     const result = await fetchRssCombined({
       city: String(req.query.city || ''),
+      regions: String(req.query.regions || ''),
       disciplines: String(req.query.disciplines || ''),
     });
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/push/config', (_req: Request, res: Response) => {
+    const result = getWebPushConfig();
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/push/subscribe', (req: Request, res: Response) => {
+    const result = subscribeWebPush(req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/push/unsubscribe', (req: Request, res: Response) => {
+    const result = unsubscribeWebPush(req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/push/test', async (req: Request, res: Response) => {
+    const result = await sendTestWebPush(req.body);
     res.status(result.status).json(result.body);
   });
 

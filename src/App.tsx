@@ -28,6 +28,7 @@ import {
   resolveApproxCoords,
 } from './lib/geo';
 import { pruneAndMergeHistory } from './lib/dedup';
+import { splitCityList } from './lib/municipalities';
 import {
   auth,
   getFriendlyAuthErrorNl,
@@ -137,6 +138,19 @@ type MatchableFilters = Pick<
   | 'useLiveLocation'
 >;
 
+function matchesRadiusOnly(
+  inc: Incident,
+  filters: Pick<FilterState, 'radiusKm' | 'centerLat' | 'centerLon' | 'useLiveLocation'>,
+  liveCoords?: [number, number] | null
+): boolean {
+  if (filters.radiusKm <= 0) return false;
+  const coords = resolveApproxCoords(inc);
+  if (!coords) return false;
+  const centerLat = filters.useLiveLocation && liveCoords ? liveCoords[0] : filters.centerLat;
+  const centerLon = filters.useLiveLocation && liveCoords ? liveCoords[1] : filters.centerLon;
+  return haversineKm(centerLat, centerLon, coords[0], coords[1]) <= filters.radiusKm;
+}
+
 function incidentMatchesFilters(
   inc: Incident,
   filters: MatchableFilters,
@@ -154,9 +168,12 @@ function incidentMatchesFilters(
   if (filters.region && inc.region !== filters.region) {
     return false;
   }
-  const cityLower = filters.city.trim().toLowerCase();
-  if (cityLower && !`${inc.city} ${inc.readableSummary} ${inc.street}`.toLowerCase().includes(cityLower)) {
-    return false;
+  const cityTokens = splitCityList(filters.city).map((c) => c.toLowerCase());
+  if (cityTokens.length > 0) {
+    const cityHay = `${inc.city} ${inc.municipality || ''} ${inc.readableSummary} ${inc.street}`.toLowerCase();
+    if (!cityTokens.some((tok) => cityHay.includes(tok))) {
+      return false;
+    }
   }
   const capTokens = filters.capcodeQuery
     .split(/[,;\s]+/)
@@ -167,16 +184,11 @@ function incidentMatchesFilters(
   }
   const searchLower = filters.searchQuery.trim().toLowerCase();
   if (searchLower) {
-    const hay = `${inc.title} ${inc.readableSummary} ${inc.rawMessage} ${inc.street} ${inc.city} ${inc.region} ${inc.capcodes.join(' ')} ${inc.callSigns.join(' ')}`.toLowerCase();
+    const hay = `${inc.title} ${inc.readableSummary} ${inc.rawMessage} ${inc.street} ${inc.city} ${inc.municipality || ''} ${inc.region} ${inc.capcodes.join(' ')} ${inc.callSigns.join(' ')}`.toLowerCase();
     if (!hay.includes(searchLower)) return false;
   }
-  if (filters.radiusKm > 0) {
-    const coords = resolveApproxCoords(inc);
-    if (!coords) return false;
-    const centerLat = filters.useLiveLocation && liveCoords ? liveCoords[0] : filters.centerLat;
-    const centerLon = filters.useLiveLocation && liveCoords ? liveCoords[1] : filters.centerLon;
-    const dist = haversineKm(centerLat, centerLon, coords[0], coords[1]);
-    if (dist > filters.radiusKm) return false;
+  if (filters.radiusKm > 0 && !matchesRadiusOnly(inc, filters, liveCoords)) {
+    return false;
   }
   return true;
 }
@@ -189,7 +201,14 @@ function incidentMatchesActiveFiltersOrProfiles(
 ): boolean {
   const active = profiles.filter((p) => p.enabled);
   if (active.length > 0) {
-    return active.some((p) => incidentMatchesFilters(inc, p.filters, liveCoords));
+    if (active.some((p) => incidentMatchesFilters(inc, p.filters, liveCoords))) {
+      return true;
+    }
+    // Combine active saved profiles with active main radius filter (OR-union)
+    if (filters.radiusKm > 0 && matchesRadiusOnly(inc, filters, liveCoords)) {
+      return true;
+    }
+    return false;
   }
   return incidentMatchesFilters(inc, filters, liveCoords);
 }
@@ -331,32 +350,36 @@ export default function App() {
       }
     ) => {
       if (!pushPrefsRef.current.enabled) return;
-      setAirToast({
-        title,
-        body,
-        sourceLabel: options?.sourceLabel || 'Luchtsteun Radar',
-        priority: options?.priority || 'IMPORTANT',
-        incident: options?.incident,
-      });
-      if (airToastTimerRef.current) window.clearTimeout(airToastTimerRef.current);
-      airToastTimerRef.current = window.setTimeout(() => setAirToast(null), 9000);
+      if (pushPrefsRef.current.inAppBanners) {
+        setAirToast({
+          title,
+          body,
+          sourceLabel: options?.sourceLabel || 'Luchtsteun Radar',
+          priority: options?.priority || 'IMPORTANT',
+          incident: options?.incident,
+        });
+        if (airToastTimerRef.current) window.clearTimeout(airToastTimerRef.current);
+        airToastTimerRef.current = window.setTimeout(() => setAirToast(null), 9000);
+      }
       playAlertSound();
       showBrowserNotification(title, body, tag);
     },
     [playAlertSound, showBrowserNotification]
   );
 
-  // Clear banners immediately when master push switch is turned off
+  // Clear banners immediately when master push switch or in-app banner switch is turned off
   useEffect(() => {
     if (!pushPrefs.enabled) {
       setActiveBroadcast(null);
+    }
+    if (!pushPrefs.enabled || !pushPrefs.inAppBanners) {
       setAirToast(null);
       if (airToastTimerRef.current) {
         window.clearTimeout(airToastTimerRef.current);
         airToastTimerRef.current = null;
       }
     }
-  }, [pushPrefs.enabled]);
+  }, [pushPrefs.enabled, pushPrefs.inAppBanners]);
 
   // Boot Firestore connection check once
   useEffect(() => {
@@ -535,24 +558,65 @@ export default function App() {
     );
   }, [authReady, user, isAdmin, myAccess?.status]);
 
-  // Fetch live P2000 RSS feed via proxy once user has beta access, merging into 48h history cache
-  const disciplineKey = useMemo(
-    () => [...filters.disciplines].sort().join(','),
-    [filters.disciplines]
-  );
+  // Fetch live P2000 RSS feed via proxy using the union of active profiles + main filters
+  const activeProfileFetchKey = useMemo(() => {
+    const active = filterProfiles.filter((p) => p.enabled);
+    if (active.length === 0) {
+      return `main|${filters.city}|${filters.region}|${[...filters.disciplines].sort().join(',')}`;
+    }
+    const cities = new Set<string>();
+    const regions = new Set<string>();
+    const discs = new Set<string>();
+    for (const p of active) {
+      for (const c of splitCityList(p.filters.city)) cities.add(c);
+      if (p.filters.region) regions.add(p.filters.region);
+      for (const d of p.filters.disciplines) discs.add(d);
+    }
+    if (filters.radiusKm > 0) {
+      for (const c of splitCityList(filters.city)) cities.add(c);
+      if (filters.region) regions.add(filters.region);
+      for (const d of filters.disciplines) discs.add(d);
+    }
+    return `union|${[...cities].sort().join(',')}|${[...regions].sort().join(',')}|${[...discs].sort().join(',')}`;
+  }, [filterProfiles, filters.city, filters.region, filters.disciplines, filters.radiusKm]);
 
-  const fetchFeed = useCallback(async () => {
-    if (!hasBetaAccess) return;
+  const fetchFeed = useCallback(async (): Promise<boolean> => {
+    if (!hasBetaAccess) return true;
     setLoading(true);
     try {
       let url: string;
       if (filters.feedSource === 'combined') {
         const params = new URLSearchParams();
-        const cityTrim = filters.city.trim();
-        if (cityTrim) params.set('city', cityTrim);
-        const discList = disciplineKey.split(',').filter(Boolean);
-        if (discList.length >= 1 && discList.length <= 2) {
-          params.set('disciplines', discList.join(',').toLowerCase());
+        const active = filterProfilesRef.current.filter((p) => p.enabled);
+        const citySet = new Set<string>();
+        const regionSet = new Set<string>();
+        const discSet = new Set<string>();
+
+        if (active.length > 0) {
+          for (const p of active) {
+            for (const c of splitCityList(p.filters.city)) citySet.add(c);
+            if (p.filters.region) regionSet.add(p.filters.region);
+            for (const d of p.filters.disciplines) discSet.add(d);
+          }
+          if (filtersRef.current.radiusKm > 0) {
+            for (const c of splitCityList(filtersRef.current.city)) citySet.add(c);
+            if (filtersRef.current.region) regionSet.add(filtersRef.current.region);
+            for (const d of filtersRef.current.disciplines) discSet.add(d);
+          }
+        } else {
+          for (const c of splitCityList(filtersRef.current.city)) citySet.add(c);
+          if (filtersRef.current.region) regionSet.add(filtersRef.current.region);
+          for (const d of filtersRef.current.disciplines) discSet.add(d);
+        }
+
+        if (citySet.size > 0) {
+          params.set('city', [...citySet].join(','));
+        }
+        if (regionSet.size > 0) {
+          params.set('regions', [...regionSet].join(','));
+        }
+        if (discSet.size >= 1 && discSet.size <= 3) {
+          params.set('disciplines', [...discSet].join(',').toLowerCase());
         }
         const qs = params.toString();
         url = qs ? `/api/rss/combined?${qs}` : '/api/rss/combined';
@@ -666,6 +730,7 @@ export default function App() {
         setLastUpdatedAt(Date.now());
         setError(null);
       }
+      return true;
     } catch {
       // Still prune stale >48h cache entries even on failed poll
       setIncidents((prev) => {
@@ -673,22 +738,63 @@ export default function App() {
         storage.saveHistory48h(pruned);
         return pruned;
       });
-      setError('Kan live P2000-feeds niet ophalen. Controleer je verbinding en probeer opnieuw.');
+      setError('Kan live P2000-feeds niet ophalen. Automatisch opnieuw proberen…');
+      return false;
     } finally {
       setLoading(false);
     }
-  }, [filters.feedSource, filters.city, disciplineKey, hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast]);
+  }, [filters.feedSource, activeProfileFetchKey, hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast]);
 
+  // Resilient self-scheduling polling with exponential backoff + visibility/online refresh
   useEffect(() => {
     if (!hasBetaAccess) return;
-    void fetchFeed();
-    const id = window.setInterval(fetchFeed, 30_000);
-    return () => window.clearInterval(id);
+    let cancelled = false;
+    let timerId: number | null = null;
+    let consecutiveFailures = 0;
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void runPoll();
+      }, delayMs);
+    };
+
+    const runPoll = async () => {
+      if (cancelled) return;
+      const ok = await fetchFeed();
+      if (ok) {
+        consecutiveFailures = 0;
+        schedule(30_000);
+      } else {
+        consecutiveFailures += 1;
+        const backoff = Math.min(120_000, Math.round(30_000 * Math.pow(1.5, consecutiveFailures)));
+        schedule(backoff);
+      }
+    };
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        consecutiveFailures = 0;
+        void runPoll();
+      }
+    };
+
+    void runPoll();
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
   }, [fetchFeed, hasBetaAccess]);
 
-  // Poll live ADS-B air-support aircraft every 20 seconds
-  const fetchAirSupport = useCallback(async () => {
-    if (!hasBetaAccess) return;
+  // Poll live ADS-B air-support aircraft with resilient backoff
+  const fetchAirSupport = useCallback(async (): Promise<boolean> => {
+    if (!hasBetaAccess) return true;
     setLoadingAircraft(true);
     try {
       const res = await fetch('/api/airsupport');
@@ -744,8 +850,10 @@ export default function App() {
         }
         prevAircraftOnGroundRef.current = nextGroundMap;
       }
+      return true;
     } catch {
       setAircraftError('ADS-B radar tijdelijk niet bereikbaar.');
+      return false;
     } finally {
       setLoadingAircraft(false);
     }
@@ -753,9 +861,48 @@ export default function App() {
 
   useEffect(() => {
     if (!hasBetaAccess) return;
-    void fetchAirSupport();
-    const id = window.setInterval(fetchAirSupport, 20_000);
-    return () => window.clearInterval(id);
+    let cancelled = false;
+    let timerId: number | null = null;
+    let consecutiveFailures = 0;
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void runPoll();
+      }, delayMs);
+    };
+
+    const runPoll = async () => {
+      if (cancelled) return;
+      const ok = await fetchAirSupport();
+      if (ok) {
+        consecutiveFailures = 0;
+        schedule(20_000);
+      } else {
+        consecutiveFailures += 1;
+        const backoff = Math.min(90_000, Math.round(20_000 * Math.pow(1.5, consecutiveFailures)));
+        schedule(backoff);
+      }
+    };
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        consecutiveFailures = 0;
+        void runPoll();
+      }
+    };
+
+    void runPoll();
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
   }, [fetchAirSupport, hasBetaAccess]);
 
   // Determine whether live GPS watch is needed (air proximity alert OR "In mijn buurt" filter/profile)
@@ -765,10 +912,11 @@ export default function App() {
   );
 
   const needsFilterLiveLocation = useMemo(() => {
-    if (activeProfiles.length > 0) {
-      return activeProfiles.some((p) => p.filters.useLiveLocation && p.filters.radiusKm > 0);
-    }
-    return Boolean(filters.useLiveLocation && filters.radiusKm > 0);
+    const mainLive = Boolean(filters.useLiveLocation && filters.radiusKm > 0);
+    const profileLive = activeProfiles.some(
+      (p) => p.filters.useLiveLocation && p.filters.radiusKm > 0
+    );
+    return mainLive || profileLive;
   }, [activeProfiles, filters.useLiveLocation, filters.radiusKm]);
 
   const needsLiveLocation =
@@ -854,6 +1002,17 @@ export default function App() {
     storage.savePushPrefs(next);
   };
 
+  const handleToggleInAppBanners = () => {
+    const next: PushPrefs = { ...pushPrefs, inAppBanners: !pushPrefs.inAppBanners };
+    pushPrefsRef.current = next;
+    setPushPrefs(next);
+    storage.savePushPrefs(next);
+  };
+
+  const handleCycleTheme = () => {
+    setThemeMode((prev) => (prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system'));
+  };
+
   const handleToggleDepartureAlerts = async () => {
     const nextVal = !airPrefs.departureAlerts;
     if (nextVal && pushPrefsRef.current.enabled) await requestNotificationPermission();
@@ -915,15 +1074,42 @@ export default function App() {
   );
 
   const proximityRadiusKm = useMemo(() => {
-    if (activeProfiles.length > 0) {
-      const radii = activeProfiles.map((p) => p.filters.radiusKm).filter((r) => r > 0);
-      return radii.length > 0 ? Math.max(...radii) : 0;
-    }
-    return filters.radiusKm;
+    const radii = [
+      ...(filters.radiusKm > 0 ? [filters.radiusKm] : []),
+      ...activeProfiles.map((p) => p.filters.radiusKm).filter((r) => r > 0),
+    ];
+    return radii.length > 0 ? Math.max(...radii) : 0;
   }, [activeProfiles, filters.radiusKm]);
 
+  const filterChipLabel = useMemo(() => {
+    if (activeProfiles.length > 0 && filters.radiusKm > 0) {
+      const profPart =
+        activeProfiles.length === 1
+          ? activeProfiles[0].name
+          : `${activeProfiles.length} profielen`;
+      const radPart = `${filters.radiusKm} km${filters.useLiveLocation ? ' bij mij' : ''}`;
+      return `${profPart} + ${radPart}`;
+    }
+    if (activeProfiles.length === 1) {
+      const p = activeProfiles[0];
+      if (p.filters.radiusKm > 0) {
+        return `${p.name} · ${p.filters.radiusKm} km${p.filters.useLiveLocation ? ' bij mij' : ''}`;
+      }
+      return p.name;
+    }
+    if (activeProfiles.length > 1) {
+      return `${activeProfiles.length} profielen actief`;
+    }
+    if (filters.radiusKm > 0) {
+      return `${filters.radiusKm} km${filters.useLiveLocation ? ' bij mij' : ''}`;
+    }
+    return null;
+  }, [activeProfiles, filters.radiusKm, filters.useLiveLocation]);
+
   const activeFilterCount = useMemo(() => {
-    if (activeProfiles.length > 0) return activeProfiles.length;
+    if (activeProfiles.length > 0) {
+      return activeProfiles.length + (filters.radiusKm > 0 ? 1 : 0);
+    }
     let count = 0;
     if (filters.disciplines.length < 4) count += 1;
     if (filters.priorities.length < 4) count += 1;
@@ -1160,7 +1346,7 @@ export default function App() {
             onDismiss={() => setActiveBroadcast(null)}
           />
         )}
-        {pushPrefs.enabled && !activeBroadcast && airToast && (
+        {pushPrefs.enabled && pushPrefs.inAppBanners && !activeBroadcast && airToast && (
           <BroadcastBanner
             broadcast={{
               id: 'alert-toast',
@@ -1188,6 +1374,10 @@ export default function App() {
         )}
 
         <main className="flex-1 min-h-0">
+          <div
+            key={ritHudIncident ? `hud-${ritHudIncident.incidentId}` : activeTab}
+            className="animate-p112-in"
+          >
           {ritHudIncident ? (
             <ErrorBoundary
               fallbackTitle="Rit-HUD kon niet worden geopend"
@@ -1224,12 +1414,15 @@ export default function App() {
                 activeProfilesCount={activeProfiles.length}
                 proximityRadiusKm={proximityRadiusKm}
                 proximityLiveActive={needsFilterLiveLocation}
+                filterChipLabel={filterChipLabel}
                 onOpenFilters={() => handleSelectTab('filters')}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={toggleFavorite}
                 onOpenRitHud={handleOpenRitHud}
-                onRefresh={fetchFeed}
+                onRefresh={() => void fetchFeed()}
                 isDark={isDark}
+                themeMode={themeMode}
+                onCycleTheme={handleCycleTheme}
                 announcementBanner={config.announcementBanner}
               />
             )
@@ -1275,6 +1468,7 @@ export default function App() {
               liveLocationError={needsFilterLiveLocation ? locationError : null}
               isDark={isDark}
               matchingCount={filteredIncidents.length}
+              liveIncidents={incidents}
             />
           ) : activeTab === 'systeem' ? (
             <SystemView
@@ -1283,6 +1477,7 @@ export default function App() {
               pushPrefs={pushPrefs}
               onTogglePushEnabled={handleTogglePushEnabled}
               onTogglePushSound={handleTogglePushSound}
+              onToggleInAppBanners={handleToggleInAppBanners}
               changelog={changelog}
               onSubmitFeedback={handleSubmitFeedback}
               defaultRegion={filters.region}
@@ -1341,6 +1536,7 @@ export default function App() {
               />
             )
           )}
+          </div>
         </main>
 
         <FloatingBottomNav

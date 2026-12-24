@@ -158,10 +158,10 @@ const S_MMT_AUTO_CALLSIGN_RE = /\b(13[-\s]?901|17[-\s]?902|17[-\s]?901|08[-\s]?9
 const S_AIR_GENERAL_RE =
   /\b(mmt|lifeliner|life-liner|traumaheli(?:kopter)?|medic\s?01|luchtsteun|mobiel\s+medisch)\b/i;
 const S_MMT_AUTO_EXPLICIT_RE =
-  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+niet\s+beschikbaar)\b/i;
+  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+(?:niet\s+beschikbaar|gecancell?e?d|geannuleerd))\b/i;
 const S_MMT_AUTO_PLAIN_RE = /\bmmt[\s-]+auto\b/i;
 const S_INCIDENT_AUTO_FP_RE =
-  /\bmmt[\s-]+auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b/i;
+  /\b(?:mmt[\s-]+)?auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b|\baanrijding\s+auto[\s-]+fiets\b/i;
 
 function sClassifyAirSupport(text: string): { kind: 'zulu' | 'heli' | 'mmt_auto' | 'none'; label?: string } {
   if (S_ZULU_RE.test(text)) return { kind: 'zulu', label: 'Politie Zulu' };
@@ -971,6 +971,15 @@ function sPrioRank(p: number): number {
   return p === 1 ? 3 : p === 2 ? 2 : p === 3 ? 1 : 0;
 }
 
+function sEscalationRank(text?: string): number {
+  const low = (text || '').toLowerCase();
+  if (/\bgrip\s*[1-5r]?\b/.test(low)) return 4;
+  if (/\bzeer\s+grote\s+brand\b/.test(low)) return 3;
+  if (/\bgrote\s+brand\b/.test(low)) return 2;
+  if (/\bmiddelbrand\b/.test(low)) return 1;
+  return 0;
+}
+
 function sHasHouseNo(street?: string): boolean {
   return Boolean(street && /\b\d{1,5}[a-z]?\b/i.test(street));
 }
@@ -1035,9 +1044,19 @@ function sDeduplicate(items: ParsedIncident[]): ParsedIncident[] {
       if (!street && inc.street) street = inc.street;
       else if (inc.street && !sHasHouseNo(street) && sHasHouseNo(inc.street)) street = inc.street;
       const sources = sUnique([...(base.sources || [base.sourceName]), ...(inc.sources || [inc.sourceName])]);
+      const baseEsc = sEscalationRank(`${base.title} ${base.rawMessage}`);
+      const incEsc = sEscalationRank(`${inc.title} ${inc.rawMessage}`);
+      const bestTitle =
+        incEsc > baseEsc
+          ? inc.title || base.title
+          : baseEsc > incEsc
+            ? base.title || inc.title
+            : base.title.length >= inc.title.length
+              ? base.title
+              : inc.title;
       const merged: ParsedIncident = {
         ...base,
-        title: base.title.length >= inc.title.length ? base.title : inc.title,
+        title: bestTitle,
         readableSummary: base.readableSummary.length >= inc.readableSummary.length ? base.readableSummary : inc.readableSummary,
         discipline: base.discipline && base.discipline !== 'OVERIG' ? base.discipline : inc.discipline,
         priority: basePrio ? base.priority : inc.priority,
@@ -1091,22 +1110,117 @@ function toCitySlug(rawCity?: string): string {
   return /^[a-z0-9-]{2,60}$/.test(slug) ? slug : '';
 }
 
+const SERVER_REGION_SLUGS: Record<string, string> = {
+  groningen: 'groningen',
+  'fryslan': 'friesland',
+  'fryslân': 'friesland',
+  friesland: 'friesland',
+  drenthe: 'drenthe',
+  ijsselland: 'ijsselland',
+  twente: 'twente',
+  'noord- en oost-gelderland': 'noord-en-oost-gelderland',
+  'noord-en-oost-gelderland': 'noord-en-oost-gelderland',
+  'gelderland-midden': 'gelderland-midden',
+  'gelderland-zuid': 'gelderland-zuid',
+  flevoland: 'flevoland',
+  utrecht: 'utrecht',
+  'noord-holland noord': 'noord-holland-noord',
+  'noord-holland-noord': 'noord-holland-noord',
+  kennemerland: 'kennemerland',
+  'amsterdam-amstelland': 'amsterdam-amstelland',
+  'zaanstreek-waterland': 'zaanstreek-waterland',
+  'gooi en vechtstreek': 'gooi-en-vechtstreek',
+  'gooi-en-vechtstreek': 'gooi-en-vechtstreek',
+  haaglanden: 'haaglanden',
+  'hollands midden': 'hollands-midden',
+  'hollands-midden': 'hollands-midden',
+  'rotterdam-rijnmond': 'rotterdam-rijnmond',
+  'zuid-holland zuid': 'zuid-holland-zuid',
+  'zuid-holland-zuid': 'zuid-holland-zuid',
+  zeeland: 'zeeland',
+  'midden- en west-brabant': 'midden-en-west-brabant',
+  'midden-en-west-brabant': 'midden-en-west-brabant',
+  'brabant-noord': 'brabant-noord',
+  'brabant-zuidoost': 'brabant-zuidoost',
+  'limburg-noord': 'limburg-noord',
+  'zuid-limburg': 'limburg-zuid',
+  'limburg-zuid': 'limburg-zuid',
+};
+
+function toRegionSlug(rawRegion?: string): string {
+  if (!rawRegion) return '';
+  const low = rawRegion.trim().toLowerCase();
+  if (SERVER_REGION_SLUGS[low]) return SERVER_REGION_SLUGS[low];
+  const normalized = toCitySlug(low);
+  return SERVER_REGION_SLUGS[normalized] || '';
+}
+
+function splitListParam(raw?: string, maxItems = 6): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;]+/)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= maxItems) break;
+    }
+  }
+  return out;
+}
+
 export async function fetchRssCombined(opts?: {
   city?: string;
+  regions?: string;
   disciplines?: string;
 }): Promise<{
   status: number;
   body: Record<string, unknown>;
 }> {
-  const citySlug = toCitySlug(opts?.city);
+  const cityParts = splitListParam(opts?.city, 6);
+  const citySlugs = Array.from(
+    new Set(
+      cityParts
+        .map((name) => ({ name, slug: toCitySlug(name) }))
+        .filter((e) => Boolean(e.slug))
+        .map((e) => `${e.slug}::${e.name}`)
+    )
+  ).map((pair) => {
+    const idx = pair.indexOf('::');
+    return { slug: pair.slice(0, idx), name: pair.slice(idx + 2) };
+  });
+  const uniqueCityEntries: Array<{ slug: string; name: string }> = [];
+  const seenCitySlug = new Set<string>();
+  for (const c of citySlugs) {
+    if (!seenCitySlug.has(c.slug)) {
+      seenCitySlug.add(c.slug);
+      uniqueCityEntries.push(c);
+    }
+  }
+
+  const regionParts = splitListParam(opts?.regions, 4);
+  const uniqueRegionEntries: Array<{ slug: string; name: string }> = [];
+  const seenRegSlug = new Set<string>();
+  for (const r of regionParts) {
+    const slug = toRegionSlug(r);
+    if (slug && !seenRegSlug.has(slug)) {
+      seenRegSlug.add(slug);
+      uniqueRegionEntries.push({ slug, name: r });
+    }
+  }
+
   const discList = (opts?.disciplines || '')
     .split(',')
     .map((d) => d.trim().toLowerCase())
     .filter((d) => d === 'brandweer' || d === 'ambulance' || d === 'politie' || d === 'knrm');
   const uniqueDiscs = Array.from(new Set(discList)).sort();
-  const useExtraDiscFeeds = uniqueDiscs.length >= 1 && uniqueDiscs.length <= 2;
+  // Fetch discipline feeds when 1..3 disciplines are selected (so e.g. brandweer middelbrand isn't pushed out of top 50)
+  const useExtraDiscFeeds = uniqueDiscs.length >= 1 && uniqueDiscs.length <= 3;
 
-  const cacheKey = `__combined__|${citySlug}|${useExtraDiscFeeds ? uniqueDiscs.join(',') : ''}`;
+  const cacheKey = `__combined__|c:${uniqueCityEntries.map((c) => c.slug).sort().join(',')}|r:${uniqueRegionEntries.map((r) => r.slug).sort().join(',')}|d:${useExtraDiscFeeds ? uniqueDiscs.join(',') : ''}`;
   const cached = rssCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { status: 200, body: cached.data as Record<string, unknown> };
@@ -1131,11 +1245,20 @@ export async function fetchRssCombined(opts?: {
     }
   }
 
-  if (citySlug) {
+  for (const reg of uniqueRegionEntries) {
     feedsToFetch.push({
-      key: `city:${citySlug}`,
-      url: `https://alarmeringen.nl/feeds/city/${citySlug}.rss`,
-      sourceName: `Alarmeringen.nl (${opts?.city?.trim()})`,
+      key: `region:${reg.slug}`,
+      url: `https://alarmeringen.nl/feeds/region/${reg.slug}.rss`,
+      sourceName: `Alarmeringen.nl (${reg.name})`,
+      multiFormat: true,
+    });
+  }
+
+  for (const c of uniqueCityEntries) {
+    feedsToFetch.push({
+      key: `city:${c.slug}`,
+      url: `https://alarmeringen.nl/feeds/city/${c.slug}.rss`,
+      sourceName: `Alarmeringen.nl (${c.name})`,
       multiFormat: true,
     });
   }

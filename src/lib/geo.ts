@@ -93,10 +93,10 @@ const MMT_AUTO_CALLSIGN_RE = /\b(13[-\s]?901|17[-\s]?902|17[-\s]?901|08[-\s]?903
 const AIR_SUPPORT_GENERAL_RE =
   /\b(mmt|lifeliner|life-liner|traumaheli(?:kopter)?|medic\s?01|luchtsteun)\b/i;
 const MMT_AUTO_EXPLICIT_RE =
-  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+niet\s+beschikbaar)\b/i;
+  /\b(?:mmt\s*\(\s*auto\s*\)|lifeliner\s*\d?\s*\(\s*auto\s*\))|\b(?:mmt[\s-]*voertuig|mmt[\s-]*dienstauto|dienstauto|per\s+auto|met\s+de\s+auto|over\s+de\s+weg|grondgebonden|i\.?\s*p\.?\s*v\.?\s*(?:de\s+)?heli|geen\s+heli|heli(?:kopter)?\s+(?:niet\s+beschikbaar|gecancell?e?d|geannuleerd))\b/i;
 const MMT_AUTO_PLAIN_RE = /\bmmt[\s-]+auto\b/i;
 const INCIDENT_AUTO_FALSE_POSITIVE_RE =
-  /\bmmt[\s-]+auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b/i;
+  /\b(?:mmt[\s-]+)?auto\s+(?:te\s+water|in\s+(?:het\s+)?water|in\s+(?:de\s+)?sloot|op\s+(?:de\s+)?kop|over\s+de\s+kop|in\s+brand|tegen|aanrijding|botsing|fiets|bekneld|ongeval)\b|\baanrijding\s+auto[\s-]+fiets\b/i;
 
 export type AirSupportKind = 'zulu' | 'heli' | 'mmt_auto' | 'none';
 
@@ -420,6 +420,22 @@ const CITY_COORDS: Record<string, [number, number]> = {
   luttelgeest: [52.7475, 5.8442],
   volkel: [51.6564, 5.7086],
   eelde: [53.1197, 6.5794],
+  hasselt: [52.5919, 6.0914],
+  genemuiden: [52.6231, 6.0406],
+  zwartsluis: [52.6417, 6.0717],
+  zwartewaterland: [52.615, 6.068],
+  staphorst: [52.6431, 6.2108],
+  dalfsen: [52.5097, 6.2564],
+  ijsselmuiden: [52.5653, 5.9189],
+  'sprang-capelle': [51.6736, 5.0169],
+  heusden: [51.7347, 5.1375],
+  kaatsheuvel: [51.6556, 5.0358],
+  'loon op zand': [51.6283, 5.075],
+  raalte: [52.3853, 6.2756],
+  hardenberg: [52.5758, 6.6194],
+  ommen: [52.5214, 6.425],
+  steenwijk: [52.7875, 6.1194],
+  steenwijkerland: [52.7875, 6.1194],
 };
 
 const REGION_COORDS: Record<string, [number, number]> = {

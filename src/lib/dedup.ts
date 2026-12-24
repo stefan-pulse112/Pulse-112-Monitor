@@ -135,6 +135,15 @@ function priorityRank(p: number): number {
   return 0;
 }
 
+export function escalationRank(text?: string): number {
+  const low = (text || '').toLowerCase();
+  if (/\bgrip\s*[1-5r]?\b/.test(low)) return 4;
+  if (/\bzeer\s+grote\s+brand\b/.test(low)) return 3;
+  if (/\bgrote\s+brand\b/.test(low)) return 2;
+  if (/\bmiddelbrand\b/.test(low)) return 1;
+  return 0;
+}
+
 export function shouldMergeIncidents(
   a: Incident,
   b: Incident,
@@ -250,10 +259,16 @@ export function mergeTwoIncidents(base: Incident, incoming: Incident): Incident 
 
   const newest =
     incoming.incidentTimestampMillis > base.incidentTimestampMillis ? incoming : base;
+  const baseEsc = escalationRank(`${base.title || ''} ${base.rawMessage || ''}`);
+  const incEsc = escalationRank(`${incoming.title || ''} ${incoming.rawMessage || ''}`);
   const keepTitle =
-    base.title && base.title.length >= incoming.title.length
-      ? base.title
-      : incoming.title || base.title;
+    incEsc > baseEsc
+      ? incoming.title || base.title
+      : baseEsc > incEsc
+        ? base.title || incoming.title
+        : base.title && base.title.length >= incoming.title.length
+          ? base.title
+          : incoming.title || base.title;
   const keepSummary =
     base.readableSummary && base.readableSummary.length >= incoming.readableSummary.length
       ? base.readableSummary
