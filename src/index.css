@@ -106,7 +106,7 @@ html, body {
   z-index: 1;
 }
 
-.dark .p112-map-tiles .leaflet-tile-pane {
+.dark .p112-map-tiles .p112-base-tile img.leaflet-tile {
   filter: invert(92%) hue-rotate(180deg) brightness(0.88) contrast(0.92) saturate(0.75);
 }
 

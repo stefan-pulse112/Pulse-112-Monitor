@@ -53,7 +53,11 @@ export function LiveMap({
     });
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      className: 'p112-base-tile',
       maxZoom: 18,
+      maxNativeZoom: 18,
+      keepBuffer: 4,
+      updateWhenZooming: false,
       attribution: '&copy; OpenStreetMap',
     }).addTo(map);
 
