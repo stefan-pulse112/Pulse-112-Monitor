@@ -637,7 +637,13 @@ export default function App() {
         url = `/api/rss?source=${encodeURIComponent(filters.feedSource)}`;
       }
       const res = await authFetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        const detail = errBody.error
+          ? `${errBody.error} (HTTP ${res.status})`
+          : `Kan live P2000-feeds niet ophalen (HTTP ${res.status}).`;
+        throw new Error(detail);
+      }
       const data = (await res.json()) as {
         items?: Incident[];
         activeSources?: string[];
@@ -747,14 +753,18 @@ export default function App() {
         setError(null);
       }
       return true;
-    } catch {
+    } catch (err) {
       // Still prune stale >48h cache entries even on failed poll
       setIncidents((prev) => {
         const pruned = pruneAndMergeHistory(prev, []);
         storage.saveHistory48h(pruned);
         return pruned;
       });
-      setError('Kan live P2000-feeds niet ophalen. Automatisch opnieuw proberen…');
+      const msg =
+        err instanceof Error && err.message && err.message !== 'Failed to fetch'
+          ? err.message
+          : 'Kan live P2000-feeds niet ophalen. Automatisch opnieuw proberen…';
+      setError(msg);
       return false;
     } finally {
       setLoading(false);
@@ -814,7 +824,10 @@ export default function App() {
     setLoadingAircraft(true);
     try {
       const res = await authFetch('/api/airsupport');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error ? `${errBody.error} (HTTP ${res.status})` : `HTTP ${res.status}`);
+      }
       const data = (await res.json()) as {
         aircraft?: AirSupportAircraft[];
         source?: string;
