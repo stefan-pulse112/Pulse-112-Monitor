@@ -339,10 +339,21 @@ export function deduplicateIncidents(items: Incident[]): Incident[] {
     };
 
     let matchedIdx = -1;
-    for (let i = 0; i < clusters.length; i++) {
-      if (shouldMergeIncidents(clusters[i], inc, meta[i], incMeta)) {
-        matchedIdx = i;
-        break;
+    // Exact incidentId match always merges (prevents duplicate React keys after timestamp updates)
+    if (inc.incidentId) {
+      for (let i = 0; i < clusters.length; i++) {
+        if (clusters[i].incidentId === inc.incidentId) {
+          matchedIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchedIdx < 0) {
+      for (let i = 0; i < clusters.length; i++) {
+        if (shouldMergeIncidents(clusters[i], inc, meta[i], incMeta)) {
+          matchedIdx = i;
+          break;
+        }
       }
     }
 

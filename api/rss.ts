@@ -6,15 +6,14 @@ import {
   handleMethodNotAllowed,
   sendJson,
 } from './_lib/pulseApi.js';
+import { requireAuth } from './_lib/auth.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleMethodNotAllowed(req, res)) return;
-  const source = getQueryParam(req, 'source') || 'all';
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+
+  const source = (getQueryParam(req, 'source') || 'all').slice(0, 32);
   const result = await fetchRssSingle(source);
-  sendJson(
-    res,
-    result.status,
-    result.body,
-    result.status === 200 ? 'public, s-maxage=15, stale-while-revalidate=30' : 'no-store'
-  );
+  sendJson(res, result.status, result.body, 'private, no-store');
 }

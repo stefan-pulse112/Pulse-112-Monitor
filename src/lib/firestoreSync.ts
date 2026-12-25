@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -12,6 +13,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AdminBroadcast,
@@ -29,6 +31,7 @@ import {
 import { OperationType, db, handleFirestoreError, toMillis } from './firebase';
 import { sha256HexClient } from './geo';
 import { APP_VERSION_CODE, APP_VERSION_NAME, PRIMARY_ADMIN_EMAIL } from './storage';
+import { sanitizeHttpUrl, sanitizeHttpsUrl } from './urlSafety';
 
 const VALID_DISCIPLINES: Discipline[] = [
   'BRANDWEER',
@@ -118,6 +121,38 @@ export async function removeCoAdminFs(id: string): Promise<void> {
   }
 }
 
+/**
+ * Propagates the current co-admin email list to beta_invites and beta_access
+ * in batches of at most 400 operations (never silently stopping at 400).
+ */
+export async function syncCoAdminEmailsToCollections(extraAdmins: string[]): Promise<number> {
+  const adminEmails = buildAdminEmails(extraAdmins).slice(0, 20);
+  const refsToUpdate: ReturnType<typeof doc>[] = [];
+
+  for (const colName of ['beta_invites', 'beta_access'] as const) {
+    const snap = await getDocs(collection(db, colName));
+    for (const d of snap.docs) {
+      refsToUpdate.push(doc(db, colName, d.id));
+    }
+  }
+
+  const MAX_BATCH_OPS = 400;
+  let updated = 0;
+  for (let i = 0; i < refsToUpdate.length; i += MAX_BATCH_OPS) {
+    const chunk = refsToUpdate.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      batch.update(ref, {
+        adminEmails,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    updated += chunk.length;
+  }
+  return updated;
+}
+
 // ==========================================
 // 2. app_config/global
 // ==========================================
@@ -145,6 +180,11 @@ export function subscribeAppConfig(
 }
 
 export async function saveAppConfigFs(cfg: AppConfigGlobal, uid: string): Promise<void> {
+  const rawUrl = cfg.downloadUrl.trim();
+  const safeDownloadUrl = rawUrl ? sanitizeHttpsUrl(rawUrl) : '';
+  if (rawUrl && !safeDownloadUrl) {
+    throw new Error('Download-URL moet beginnen met https:// en mag geen spaties bevatten.');
+  }
   const path = 'app_config/global';
   try {
     await setDoc(
@@ -154,7 +194,7 @@ export async function saveAppConfigFs(cfg: AppConfigGlobal, uid: string): Promis
         maintenanceMode: Boolean(cfg.maintenanceMode),
         announcementBanner: cfg.announcementBanner.trim(),
         minVersionCode: Number(cfg.minVersionCode) || 0,
-        downloadUrl: cfg.downloadUrl.trim(),
+        downloadUrl: safeDownloadUrl,
         updatedByUid: uid,
         updatedAt: serverTimestamp(),
       },
@@ -281,7 +321,7 @@ export function subscribeFavorites(
             exactLocation: Boolean(data.exactLocation),
             capcodes: Array.isArray(data.capcodes) ? data.capcodes.map(String) : [],
             sourceName: String(data.sourceName || ''),
-            sourceUrl: String(data.sourceUrl || ''),
+            sourceUrl: sanitizeHttpUrl(data.sourceUrl),
             note: String(data.note || ''),
             createdAt: toMillis(data.createdAt),
             updatedAt: toMillis(data.updatedAt),
@@ -320,7 +360,7 @@ export async function upsertFavoriteFs(userId: string, item: FavoriteItem): Prom
     exactLocation: Boolean(item.exactLocation),
     capcodes: item.capcodes.slice(0, 30),
     sourceName: item.sourceName,
-    sourceUrl: item.sourceUrl,
+    sourceUrl: sanitizeHttpUrl(item.sourceUrl),
     note: item.note,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -606,11 +646,9 @@ export async function redeemInviteCodeFs(
         throw new Error('Deze uitnodigingscode is al volledig gebruikt.');
       }
 
+      // Copy adminEmails verbatim from the invite document to match Firestore rule equality check
       const adminEmails = Array.isArray(inv.adminEmails)
-        ? inv.adminEmails
-            .map((e) => String(e).trim().toLowerCase())
-            .filter(Boolean)
-            .slice(0, 20)
+        ? inv.adminEmails.filter((e): e is string => typeof e === 'string').slice(0, 20)
         : [];
 
       // Exact 12 fields required by isValidBetaAccess() (hasAll & hasOnly)
@@ -641,7 +679,6 @@ export async function redeemInviteCodeFs(
         ? String((err as { code?: unknown }).code)
         : '';
     if (fbCode === 'permission-denied') {
-      console.error('redeemInviteCodeFs permission-denied:', err);
       throw new Error(
         'Geen toestemming om deze code te verzilveren. Controleer of de code actief is en neem contact op met een beheerder.'
       );
@@ -725,21 +762,20 @@ export async function submitBetaFeedbackFs(
   user: { uid: string; email: string | null },
   category: BetaFeedback['category'],
   message: string,
-  region: string,
-  extraAdmins: string[]
+  region: string
 ): Promise<void> {
   const id = `fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const path = `beta_feedback/${id}`;
   try {
     await setDoc(doc(db, 'beta_feedback', id), {
       userId: user.uid,
-      userEmail: (user.email || '').toLowerCase(),
+      userEmail: (user.email || '').trim().toLowerCase(),
       category,
       message: message.trim().slice(0, 2000),
       region: region.trim() || 'Nederland',
       appVersion: APP_VERSION_NAME,
       status: 'nieuw',
-      adminEmails: buildAdminEmails(extraAdmins),
+      adminEmails: [],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

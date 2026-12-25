@@ -3,6 +3,7 @@ import {
   Bookmark,
   BookmarkCheck,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Map as MapIcon,
   MapPin,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Route as RouteIcon,
   Search,
+  ShieldAlert,
   Sun,
   X,
 } from 'lucide-react';
@@ -47,11 +49,13 @@ interface MonitorViewProps {
   activeProfilesCount?: number;
   proximityRadiusKm?: number;
   proximityLiveActive?: boolean;
+  userLocation?: [number, number] | null;
   filterChipLabel?: string | null;
   onOpenFilters?: () => void;
   favoriteIds: Set<string>;
   onToggleFavorite: (incident: Incident) => void;
   onOpenRitHud: (incident: Incident) => void;
+  onOpenRiskMap?: () => void;
   onRefresh: () => void;
   isDark: boolean;
   themeMode?: ThemeMode;
@@ -72,11 +76,13 @@ export function MonitorView({
   activeProfilesCount = 0,
   proximityRadiusKm = 0,
   proximityLiveActive = false,
+  userLocation = null,
   filterChipLabel,
   onOpenFilters,
   favoriteIds,
   onToggleFavorite,
   onOpenRitHud,
+  onOpenRiskMap,
   onRefresh,
   isDark,
   themeMode = 'system',
@@ -375,7 +381,7 @@ export function MonitorView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Interactive Map Panel (collapsible & expandable) */}
           <div
-            className={`${mapExpanded ? 'lg:col-span-12' : 'lg:col-span-6'} lg:sticky lg:top-[68px] transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            className={`${mapExpanded ? 'lg:col-span-12' : 'lg:col-span-6'} lg:sticky lg:top-[68px] space-y-2.5 transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
               mobileView === 'map' ? 'block' : 'hidden lg:block'
             }`}
           >
@@ -423,8 +429,8 @@ export function MonitorView({
                   <div
                     className={`relative transition-[height] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
                       mapExpanded
-                        ? 'h-[calc(100dvh-195px)] min-h-[420px] max-h-[820px]'
-                        : 'h-[calc(100dvh-290px)] min-h-[300px] lg:h-[calc(100dvh-250px)] max-h-[700px]'
+                        ? 'h-[calc(100dvh-250px)] min-h-[400px] max-h-[780px]'
+                        : 'h-[calc(100dvh-330px)] min-h-[280px] lg:h-[calc(100dvh-305px)] max-h-[640px]'
                     }`}
                   >
                     <LiveMap
@@ -434,13 +440,44 @@ export function MonitorView({
                       onOpenDetails={onOpenRitHud}
                       isDark={isDark}
                       radiusKm={filters.radiusKm}
-                      centerLat={filters.centerLat}
-                      centerLon={filters.centerLon}
+                      centerLat={
+                        filters.useLiveLocation && userLocation ? userLocation[0] : filters.centerLat
+                      }
+                      centerLon={
+                        filters.useLiveLocation && userLocation ? userLocation[1] : filters.centerLon
+                      }
                     />
                   </div>
                 </div>
               </div>
             </div>
+            {onOpenRiskMap && (
+              <button
+                type="button"
+                onClick={onOpenRiskMap}
+                className="w-full p112-surface border rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--p112-surface-variant)] active:scale-[0.99]"
+                style={{ borderColor: 'var(--p112-brandweer)' }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className="w-9 h-9 rounded-xl p112-surface-variant flex items-center justify-center shrink-0"
+                  >
+                    <ShieldAlert
+                      className="w-4.5 h-4.5"
+                      style={{ color: 'var(--p112-brandweer)' }}
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold p112-text truncate">Risicokaart / GB</p>
+                    <p className="text-[11px] p112-text-muted truncate">
+                      Gevaarlijke stoffen &amp; aandachtsgebieden (REV)
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 p112-text-muted shrink-0" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {/* Live Alert Feed */}

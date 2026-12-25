@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
   BookmarkCheck,
   Building2,
@@ -27,6 +28,18 @@ import {
   resolveApproxCoords,
 } from '../lib/geo';
 import { LiveMap } from './LiveMap';
+import { authFetch } from '../lib/apiFetch';
+import { sanitizeHttpUrl } from '../lib/urlSafety';
+import type { RiskMapFocus } from './RiskMapView';
+
+interface NearbyRiskSite {
+  siteId: string;
+  name: string;
+  categoryLabel: string;
+  distanceMeters?: number;
+  lat: number;
+  lon: number;
+}
 
 interface RitHudViewProps {
   incident: Incident;
@@ -34,6 +47,7 @@ interface RitHudViewProps {
   isFavorite: boolean;
   onToggleFavorite: (incident: Incident) => void;
   onBack: () => void;
+  onOpenRiskMap?: (focus: RiskMapFocus) => void;
 }
 
 type LoadStage = 'geocode' | 'station' | 'route' | 'done';
@@ -44,11 +58,13 @@ export function RitHudView({
   isFavorite,
   onToggleFavorite,
   onBack,
+  onOpenRiskMap,
 }: RitHudViewProps) {
   const [route, setRoute] = useState<RouteEstimate | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadStage, setLoadStage] = useState<LoadStage>('geocode');
   const [noCoords, setNoCoords] = useState(false);
+  const [nearbyRiskSite, setNearbyRiskSite] = useState<NearbyRiskSite | null>(null);
   const [nowMillis, setNowMillis] = useState(() => Date.now());
 
   // Immediately scroll to top on mobile when Rit-HUD opens so it never mounts off-screen
@@ -75,6 +91,7 @@ export function RitHudView({
       setLoading(true);
       setNoCoords(false);
       setRoute(null);
+      setNearbyRiskSite(null);
       setLoadStage('geocode');
 
       const startedAt = Date.now();
@@ -103,7 +120,7 @@ export function RitHudView({
           try {
             const controller = new AbortController();
             const timer = window.setTimeout(() => controller.abort(), 5000);
-            const gr = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`, {
+            const gr = await authFetch(`/api/geocode?q=${encodeURIComponent(query)}`, {
               signal: controller.signal,
             });
             window.clearTimeout(timer);
@@ -139,6 +156,21 @@ export function RitHudView({
       if (cancelled) return;
       setLoadStage('station');
 
+      // Check real public REV data for hazardous-substances sites within 850m (non-blocking)
+      void authFetch(
+        `/api/rev?action=nearby&lat=${targetLat}&lon=${targetLon}&radiusM=850`
+      )
+        .then(async (rr) => {
+          if (!rr.ok) return;
+          const rj = (await rr.json()) as { nearest?: NearbyRiskSite | null };
+          if (!cancelled && rj.nearest && rj.nearest.name) {
+            setNearbyRiskSite(rj.nearest);
+          }
+        })
+        .catch(() => {
+          // Ignore optional REV lookup error silently
+        });
+
       // 2. Nearest station via Overpass
       let station = {
         name:
@@ -160,7 +192,7 @@ export function RitHudView({
       try {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 5500);
-        const sr = await fetch(
+        const sr = await authFetch(
           `/api/stations?lat=${targetLat}&lon=${targetLon}&discipline=${encodeURIComponent(incident.discipline)}`,
           { signal: controller.signal }
         );
@@ -201,7 +233,7 @@ export function RitHudView({
         try {
           const controller = new AbortController();
           const timer = window.setTimeout(() => controller.abort(), 5500);
-          const rr = await fetch(
+          const rr = await authFetch(
             `/api/route?fromLat=${station.lat}&fromLon=${station.lon}&toLat=${targetLat}&toLon=${targetLon}`,
             { signal: controller.signal }
           );
@@ -267,6 +299,7 @@ export function RitHudView({
   const secondarySummary = getSecondarySummary(niceTitle, incident.readableSummary);
   const knownAddr = hasKnownAddress(incident);
   const mapsUrl = knownAddr ? buildGoogleMapsUrl(incident) : '';
+  const safeSourceUrl = sanitizeHttpUrl(incident.sourceUrl);
 
   const callSigns = Array.isArray(incident.callSigns) ? incident.callSigns : [];
   const capcodes = Array.isArray(incident.capcodes) ? incident.capcodes : [];
@@ -421,9 +454,9 @@ export function RitHudView({
                   Adres onbekend (Google Maps uit)
                 </button>
               )}
-              {incident.sourceUrl && (
+              {safeSourceUrl && (
                 <a
-                  href={incident.sourceUrl}
+                  href={safeSourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[44px] px-3.5 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5"
@@ -434,6 +467,55 @@ export function RitHudView({
               )}
             </div>
           </section>
+
+          {/* REV Hazardous-Substances Nearby Warning Card (~850m) */}
+          {nearbyRiskSite && (
+            <section
+              className="p112-surface border rounded-2xl p-4 space-y-2.5"
+              style={{ borderColor: 'var(--p112-brandweer)' }}
+              role="alert"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="w-5 h-5 shrink-0 mt-0.5"
+                  style={{ color: 'var(--p112-brandweer)' }}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-xs sm:text-sm font-bold p112-text">
+                    Bedrijf met gevaarlijke stoffen
+                  </h2>
+                  <p className="text-xs p112-text-muted mt-0.5 leading-relaxed">
+                    Op of nabij deze locatie bevindt zich een bedrijf dat werkt met gevaarlijke stoffen.
+                  </p>
+                  <p className="text-xs font-semibold p112-text mt-1.5">
+                    {nearbyRiskSite.name}
+                    {typeof nearbyRiskSite.distanceMeters === 'number' && (
+                      <span className="font-mono-data p112-text-muted font-normal">
+                        {' '}· ca. {nearbyRiskSite.distanceMeters} m
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+              {onOpenRiskMap && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenRiskMap({
+                      lat: nearbyRiskSite.lat,
+                      lon: nearbyRiskSite.lon,
+                      siteId: nearbyRiskSite.siteId,
+                      siteName: nearbyRiskSite.name,
+                    })
+                  }
+                  className="w-full min-h-[40px] px-3.5 rounded-xl p112-surface-variant border p112-border text-xs font-semibold p112-text hover:opacity-90 active:scale-[0.98] transition-transform"
+                >
+                  Bekijk verder
+                </button>
+              )}
+            </section>
+          )}
 
           {/* Route Map */}
           <div className="p112-surface border p112-border rounded-2xl overflow-hidden h-[250px] sm:h-[310px] lg:h-[360px] relative">

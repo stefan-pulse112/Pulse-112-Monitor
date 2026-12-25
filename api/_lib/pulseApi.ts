@@ -1,11 +1,13 @@
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'crypto';
+import { isAllowedUpstreamUrl, sanitizeHttpUrlServer } from './auth.js';
 
 // Minimal cross-runtime HTTP interfaces compatible with Vercel Node Serverless Functions
 // without adding extra @vercel/node dependencies.
 export interface ApiRequest {
   method?: string;
   url?: string;
+  headers?: Record<string, string | string[] | undefined>;
   query?: Record<string, string | string[] | undefined>;
 }
 
@@ -116,6 +118,11 @@ const geoCache = new Map<string, CacheEntry<unknown>>();
 const stationCache = new Map<string, CacheEntry<unknown>>();
 const routeCache = new Map<string, CacheEntry<unknown>>();
 let adsbCache: CacheEntry<unknown> | null = null;
+
+// In-flight request deduplication maps so simultaneous users share one upstream call
+const inFlightFeeds = new Map<string, Promise<{ items: ParsedIncident[]; offlineReason?: string }>>();
+const inFlightCombined = new Map<string, Promise<{ status: number; body: Record<string, unknown> }>>();
+let inFlightAdsb: Promise<{ status: number; body: Record<string, unknown> }> | null = null;
 
 const RSS_TTL_MS = 18_000;
 const ADSB_TTL_MS = 12_000;
@@ -614,7 +621,7 @@ function buildIncident(params: {
   });
 
   const exactLocation = isValidNlCoord(params.lat, params.lon);
-  const safeUrl = params.safeUrl && /^https?:\/\//i.test(params.safeUrl) ? params.safeUrl : '';
+  const safeUrl = sanitizeHttpUrlServer(params.safeUrl);
   const idSeed = `${params.guid || safeUrl || rawTitle}|${timestamp}`;
   const incidentId = sha256Hex(idSeed);
 
@@ -771,16 +778,23 @@ function parseHtmlRows(htmlText: string, sourceName: string, defaultDiscipline?:
 
 // Keep upstream fetch timeout <= 7s so Vercel Hobby 10s limit returns cleanly
 async function fetchWithTimeout(url: string, timeoutMs = 7000): Promise<globalThis.Response> {
+  if (!isAllowedUpstreamUrl(url)) {
+    throw new Error('Niet-toegestane bron-URL');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    const response = await fetch(url, {
       signal: controller.signal,
       headers: {
         'User-Agent': USER_AGENT,
         Accept: 'application/rss+xml, application/xml, text/xml, application/json, text/html;q=0.8, */*;q=0.5',
       },
     });
+    if (response.url && !isAllowedUpstreamUrl(response.url)) {
+      throw new Error('Niet-toegestane doorverwijzing');
+    }
+    return response;
   } finally {
     clearTimeout(timer);
   }
@@ -792,47 +806,57 @@ async function fetchFeedAuto(feed: {
   defaultDiscipline?: string;
   multiFormat?: boolean;
 }): Promise<{ items: ParsedIncident[]; offlineReason?: string }> {
-  const response = await fetchWithTimeout(feed.url, 7000);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  const bodyText = await response.text();
-  const trimmed = bodyText.trim();
+  const existing = inFlightFeeds.get(feed.url);
+  if (existing) return existing;
 
-  if (!feed.multiFormat) {
-    return { items: parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline) };
-  }
+  const task = (async (): Promise<{ items: ParsedIncident[]; offlineReason?: string }> => {
+    const response = await fetchWithTimeout(feed.url, 7000);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const bodyText = await response.text();
+    const trimmed = bodyText.trim();
 
-  // 1. JSON detection
-  if (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    const items = parseJsonFeed(bodyText, feed.sourceName, feed.defaultDiscipline);
-    if (items.length > 0) return { items };
-  }
+    if (!feed.multiFormat) {
+      return { items: parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline) };
+    }
 
-  // 2. RSS / Atom XML detection
-  if (
-    contentType.includes('xml') ||
-    trimmed.startsWith('<?xml') ||
-    /<rss[\s>]|<feed[\s>]/i.test(trimmed.slice(0, 400))
-  ) {
-    const items = parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline);
-    if (items.length > 0) return { items };
-  }
+    // 1. JSON detection
+    if (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const items = parseJsonFeed(bodyText, feed.sourceName, feed.defaultDiscipline);
+      if (items.length > 0) return { items };
+    }
 
-  // 3. Server-rendered HTML table / article rows detection
-  const { items, isJsShell } = parseHtmlRows(bodyText, feed.sourceName, feed.defaultDiscipline);
-  if (items.length > 0) {
-    return { items };
-  }
+    // 2. RSS / Atom XML detection
+    if (
+      contentType.includes('xml') ||
+      trimmed.startsWith('<?xml') ||
+      /<rss[\s>]|<feed[\s>]/i.test(trimmed.slice(0, 400))
+    ) {
+      const items = parseRssXml(bodyText, feed.sourceName, feed.defaultDiscipline);
+      if (items.length > 0) return { items };
+    }
 
-  // Honest offline status if JS-only shell (never invent fake alerts)
-  return {
-    items: [],
-    offlineReason: isJsShell
-      ? 'Bron laadt meldingen via JavaScript (geen open RSS/JSON-feed)'
-      : 'Geen open P2000-rijen gevonden op deze bron',
-  };
+    // 3. Server-rendered HTML table / article rows detection
+    const { items, isJsShell } = parseHtmlRows(bodyText, feed.sourceName, feed.defaultDiscipline);
+    if (items.length > 0) {
+      return { items };
+    }
+
+    // Honest offline status if JS-only shell (never invent fake alerts)
+    return {
+      items: [],
+      offlineReason: isJsShell
+        ? 'Bron laadt meldingen via JavaScript (geen open RSS/JSON-feed)'
+        : 'Geen open P2000-rijen gevonden op deze bron',
+    };
+  })().finally(() => {
+    inFlightFeeds.delete(feed.url);
+  });
+
+  inFlightFeeds.set(feed.url, task);
+  return task;
 }
 
 export async function fetchRssSingle(sourceKeyRaw: string): Promise<{
@@ -998,11 +1022,17 @@ function sDeduplicate(items: ParsedIncident[]): ParsedIncident[] {
       caps: new Set(inc.capcodes || []),
     };
     let hit = -1;
-    for (let i = 0; i < clusters.length; i++) {
-      const base = clusters[i];
-      const bm = metas[i];
-      const diff = Math.abs(base.incidentTimestampMillis - inc.incidentTimestampMillis);
-      if (diff > SERVER_DEDUP_WINDOW_MS) continue;
+    if (inc.incidentId) {
+      for (let i = 0; i < clusters.length; i++) {
+        if (clusters[i].incidentId === inc.incidentId) { hit = i; break; }
+      }
+    }
+    if (hit < 0) {
+      for (let i = 0; i < clusters.length; i++) {
+        const base = clusters[i];
+        const bm = metas[i];
+        const diff = Math.abs(base.incidentTimestampMillis - inc.incidentTimestampMillis);
+        if (diff > SERVER_DEDUP_WINDOW_MS) continue;
       if (bm.air !== im.air) continue;
       const da = (base.discipline || '').toUpperCase();
       const db = (inc.discipline || '').toUpperCase();
@@ -1029,6 +1059,7 @@ function sDeduplicate(items: ParsedIncident[]): ParsedIncident[] {
       }
       if (sameCity && (shared >= 3 || (shared >= 2 && jaccard >= 0.45))) { hit = i; break; }
       if ((!ckA || !ckB) && diff <= 10 * 60_000 && shared >= 3 && jaccard >= 0.65) { hit = i; break; }
+      }
     }
 
     if (hit >= 0) {
@@ -1225,6 +1256,12 @@ export async function fetchRssCombined(opts?: {
   if (cached && cached.expiresAt > Date.now()) {
     return { status: 200, body: cached.data as Record<string, unknown> };
   }
+  const existingCombined = inFlightCombined.get(cacheKey);
+  if (existingCombined) {
+    return existingCombined;
+  }
+
+  const combinedTask = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
 
   const feedsToFetch: Array<{
     key: string;
@@ -1326,6 +1363,11 @@ export async function fetchRssCombined(opts?: {
     rssCache.set(cacheKey, { data: payload, expiresAt: Date.now() + RSS_TTL_MS });
   }
   return { status: 200, body: payload };
+  })().finally(() => {
+    inFlightCombined.delete(cacheKey);
+  });
+  inFlightCombined.set(cacheKey, combinedTask);
+  return combinedTask;
 }
 
 // ==========================================
@@ -1401,6 +1443,11 @@ export async function fetchAirSupportAircraft(): Promise<{
   if (adsbCache && adsbCache.expiresAt > Date.now()) {
     return { status: 200, body: adsbCache.data as Record<string, unknown> };
   }
+  if (inFlightAdsb) {
+    return inFlightAdsb;
+  }
+
+  inFlightAdsb = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
 
   let lastError = 'ADS-B bronnen tijdelijk onbereikbaar';
   for (const url of ADSB_URLS) {
@@ -1469,6 +1516,10 @@ export async function fetchAirSupportAircraft(): Promise<{
     status: 502,
     body: { error: lastError, fetchedAt: Date.now(), aircraft: [] },
   };
+  })().finally(() => {
+    inFlightAdsb = null;
+  });
+  return inFlightAdsb;
 }
 
 export async function fetchGeocode(queryRaw: string): Promise<{
@@ -1540,7 +1591,9 @@ export async function fetchStations(
   lon: number,
   disciplineRaw: string
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const discipline = (disciplineRaw || 'BRANDWEER').toUpperCase();
+  const allowedDisciplines = new Set(['BRANDWEER', 'AMBULANCE', 'POLITIE', 'KNRM', 'TRAUMAHELI']);
+  const rawDisc = (disciplineRaw || 'BRANDWEER').toUpperCase();
+  const discipline = allowedDisciplines.has(rawDisc) ? rawDisc : 'BRANDWEER';
   if (!isValidNlCoord(lat, lon)) {
     return { status: 400, body: { error: 'Ongeldige coördinaten.' } };
   }

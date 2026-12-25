@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { ensureLeafletZoomGuard, safeRemoveLeafletMap } from '../lib/leafletSafe';
 import {
   Bell,
   BellOff,
@@ -110,6 +111,7 @@ export function AirSupportView({
   // Initialize Leaflet map centered on NL
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
+    ensureLeafletZoomGuard();
     const map = L.map(mapContainerRef.current, {
       center: [52.1326, 5.2913],
       zoom: 7,
@@ -125,12 +127,20 @@ export function AirSupportView({
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const timer = window.setTimeout(() => map.invalidateSize(), 150);
+    const timer = window.setTimeout(() => {
+      if (mapRef.current === map) {
+        try {
+          map.invalidateSize();
+        } catch {
+          // Ignore if unmounted
+        }
+      }
+    }, 150);
     return () => {
       window.clearTimeout(timer);
-      map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      safeRemoveLeafletMap(map);
     };
   }, []);
 

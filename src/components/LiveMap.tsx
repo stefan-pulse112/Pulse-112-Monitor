@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { Incident, RouteEstimate } from '../types/pulse';
 import { DISCIPLINE_META, getDisciplineHex, getPriorityHex } from '../lib/theme';
 import { formatAlertTitle, resolveApproxCoords } from '../lib/geo';
+import { ensureLeafletZoomGuard, safeRemoveLeafletMap } from '../lib/leafletSafe';
 
 interface LiveMapProps {
   incidents: Incident[];
@@ -42,6 +43,7 @@ export function LiveMap({
   // Initialize Leaflet map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    ensureLeafletZoomGuard();
 
     const map = L.map(containerRef.current, {
       center: [52.1326, 5.2913],
@@ -58,13 +60,21 @@ export function LiveMap({
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
+    const resizeTimer = window.setTimeout(() => {
+      if (mapRef.current === map) {
+        try {
+          map.invalidateSize();
+        } catch {
+          // Ignore if unmounted
+        }
+      }
+    }, 150);
 
     return () => {
       window.clearTimeout(resizeTimer);
-      map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      safeRemoveLeafletMap(map);
     };
   }, [compact]);
 

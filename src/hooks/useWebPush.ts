@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { authFetch } from '../lib/apiFetch';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -41,9 +42,13 @@ export function useWebPush(): WebPushState {
     let active = true;
     const init = async () => {
       try {
-        const res = await fetch('/api/push/config');
+        const res = await authFetch('/api/push/config');
         if (res.ok) {
-          const data = (await res.json()) as { configured?: boolean; publicKey?: string | null };
+          const data = (await res.json()) as {
+            configured?: boolean;
+            publicKey?: string | null;
+            subscribed?: boolean;
+          };
           if (active) {
             setConfigured(Boolean(data.configured && data.publicKey));
             setPublicKey(data.publicKey || null);
@@ -103,7 +108,7 @@ export function useWebPush(): WebPushState {
           applicationServerKey: urlBase64ToUint8Array(publicKey),
         }));
 
-      const res = await fetch('/api/push/subscribe', {
+      const res = await authFetch('/api/push/subscribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(sub.toJSON()),
@@ -131,7 +136,7 @@ export function useWebPush(): WebPushState {
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
-        await fetch('/api/push/unsubscribe', {
+        await authFetch('/api/push/unsubscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ endpoint: sub.endpoint }),
@@ -161,7 +166,7 @@ export function useWebPush(): WebPushState {
         setStatusText('Geen actief push-abonnement gevonden.');
         return false;
       }
-      const res = await fetch('/api/push/test', {
+      const res = await authFetch('/api/push/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -7,8 +7,6 @@ import {
 } from 'firebase/auth';
 import {
   Timestamp,
-  doc,
-  getDocFromServer,
   getFirestore,
 } from 'firebase/firestore';
 
@@ -87,7 +85,12 @@ export function handleFirestoreError(
   path: string | null
 ): Error {
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  // Log only operation and path without leaking user email or UID
+  console.error('Firestore Error:', {
+    operationType,
+    path,
+    message: error instanceof Error ? error.message : 'Onbekende fout',
+  });
   return new Error(JSON.stringify(errInfo));
 }
 
@@ -119,17 +122,6 @@ export async function signOutFirebase() {
   return signOut(auth);
 }
 
-export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'app_config', 'global'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firebase client is offline — controleer netwerk of domeinconfiguratie.');
-    }
-    return false;
-  }
-}
 
 export function toMillis(value: unknown, fallback = Date.now()): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value;

@@ -34,8 +34,8 @@ import {
   getFriendlyAuthErrorNl,
   signInWithGoogle,
   signOutFirebase,
-  testFirestoreConnection,
 } from './lib/firebase';
+import { authFetch } from './lib/apiFetch';
 import {
   addCoAdminFs,
   checkIsCoAdmin,
@@ -60,6 +60,7 @@ import {
   subscribeMyBetaAccess,
   subscribePublishedChangelog,
   syncActiveBetaAccessProfileFs,
+  syncCoAdminEmailsToCollections,
   toggleBetaInviteFs,
   updateBetaAccessStatusFs,
   updateFavoriteNoteFs,
@@ -76,8 +77,12 @@ import { FiltersView } from './components/FiltersView';
 import { SystemView } from './components/SystemView';
 import { AdminView } from './components/AdminView';
 import { RitHudView } from './components/RitHudView';
+import { RiskMapView, type RiskMapFocus } from './components/RiskMapView';
 import { BetaGateView } from './components/BetaGateView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+
+const MAX_PUSH_AGE_MS = 15 * 60_000;
+const MAX_SEEN_IDS = 2000;
 
 function resolveIsDark(mode: ThemeMode): boolean {
   if (mode === 'dark') return true;
@@ -218,6 +223,8 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(storage.getTheme()));
   const [activeTab, setActiveTab] = useState<NavTab>('monitor');
   const [ritHudIncident, setRitHudIncident] = useState<Incident | null>(null);
+  const [riskMapOpen, setRiskMapOpen] = useState(false);
+  const [riskMapFocus, setRiskMapFocus] = useState<RiskMapFocus | null>(null);
 
   // Firebase Auth & Beta Access Gate state
   const [user, setUser] = useState<User | null>(null);
@@ -258,11 +265,20 @@ export default function App() {
   const [airToast, setAirToast] = useState<AlertToast | null>(null);
 
   const prevAircraftOnGroundRef = useRef<Map<string, boolean>>(new Map());
-  // Seed seen IDs from the 48h history cache so cached alerts never re-notify
+  // Seed FIFO seen IDs buffer (max 2000 newest IDs) from 48h history cache so cached alerts never re-notify
   const seenAlertIdsRef = useRef<Set<string>>(
-    new Set(initialHistoryRef.current.map((i) => i.incidentId))
+    new Set(initialHistoryRef.current.slice(0, MAX_SEEN_IDS).map((i) => i.incidentId))
   );
   const hasSeededFeedRef = useRef<boolean>(initialHistoryRef.current.length > 0);
+  const markAlertSeen = useCallback((id: string) => {
+    const seen = seenAlertIdsRef.current;
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (seen.size > MAX_SEEN_IDS) {
+      const oldest = seen.values().next().value;
+      if (oldest) seen.delete(oldest);
+    }
+  }, []);
   const proximityCooldownRef = useRef<Map<string, number>>(new Map());
   const airToastTimerRef = useRef<number | null>(null);
   const profileSyncedUidRef = useRef<string | null>(null);
@@ -381,10 +397,10 @@ export default function App() {
     }
   }, [pushPrefs.enabled, pushPrefs.inAppBanners]);
 
-  // Boot Firestore connection check once
-  useEffect(() => {
-    void testFirestoreConnection();
-  }, []);
+  // Derive Beta Gate status early so Firestore subscriptions strictly respect access rules
+  const hasBetaAccess = Boolean(
+    user && (isAdmin || myAccess?.status === 'active')
+  );
 
   // Auth listener & admin_directory check
   useEffect(() => {
@@ -415,9 +431,9 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Subscribe to app_config/global & changelog_updates once signed in
+  // Subscribe to app_config/global & changelog_updates ONLY when beta_access is active or admin
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !hasBetaAccess) return;
     const unsubCfg = subscribeAppConfig(
       (cfg) => setConfig(cfg),
       () => {}
@@ -430,11 +446,11 @@ export default function App() {
       unsubCfg();
       unsubChangelog();
     };
-  }, [authReady, user]);
+  }, [authReady, user, hasBetaAccess]);
 
-  // Subscribe to admin_broadcasts only when push is enabled (or admin is managing Push tab)
+  // Subscribe to admin_broadcasts ONLY when beta_access is active or admin AND push is enabled (or admin Push tab)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !hasBetaAccess) return;
     const needAdminList = isAdmin && activeTab === 'beheer';
     if (!pushPrefs.enabled && !needAdminList) return;
 
@@ -463,7 +479,7 @@ export default function App() {
       () => {}
     );
     return unsubBroadcasts;
-  }, [authReady, user, isAdmin, activeTab, pushPrefs.enabled, playAlertSound, showBrowserNotification]);
+  }, [authReady, user, hasBetaAccess, isAdmin, activeTab, pushPrefs.enabled, playAlertSound, showBrowserNotification]);
 
   // Subscribe to user-scoped favorites & beta_access when signed in
   useEffect(() => {
@@ -543,10 +559,7 @@ export default function App() {
     }
   }, [themeMode]);
 
-  // Determine Beta Gate access state
-  const hasBetaAccess = Boolean(
-    user && (isAdmin || myAccess?.status === 'active')
-  );
+  // Keep hasBetaAccess derived above (single source of truth)
 
   // Silently refresh active non-admin beta_access profile metadata once per session
   useEffect(() => {
@@ -623,7 +636,7 @@ export default function App() {
       } else {
         url = `/api/rss?source=${encodeURIComponent(filters.feedSource)}`;
       }
-      const res = await fetch(url);
+      const res = await authFetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         items?: Incident[];
@@ -660,18 +673,21 @@ export default function App() {
         return merged;
       });
 
-      // Notify only truly new alerts not already seen in 48h history when master push switch is enabled
+      // Notify only truly new alerts within MAX_PUSH_AGE_MS (15 min) not already seen in the 2000-ID ring
       if (incoming.length > 0) {
         const seen = seenAlertIdsRef.current;
         if (!hasSeededFeedRef.current) {
           hasSeededFeedRef.current = true;
-          for (const inc of incoming) seen.add(inc.incidentId);
+          for (const inc of incoming) markAlertSeen(inc.incidentId);
         } else {
           const freshNew: Incident[] = [];
+          const nowTs = Date.now();
           for (const inc of incoming) {
             if (!seen.has(inc.incidentId)) {
-              seen.add(inc.incidentId);
-              freshNew.push(inc);
+              markAlertSeen(inc.incidentId);
+              if (nowTs - inc.incidentTimestampMillis <= MAX_PUSH_AGE_MS) {
+                freshNew.push(inc);
+              }
             }
           }
           if (pushPrefsRef.current.enabled && freshNew.length > 0) {
@@ -743,7 +759,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [filters.feedSource, activeProfileFetchKey, hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast]);
+  }, [filters.feedSource, activeProfileFetchKey, hasBetaAccess, airPrefs.departureAlerts, triggerAlertToast, markAlertSeen]);
 
   // Resilient self-scheduling polling with exponential backoff + visibility/online refresh
   useEffect(() => {
@@ -797,7 +813,7 @@ export default function App() {
     if (!hasBetaAccess) return true;
     setLoadingAircraft(true);
     try {
-      const res = await fetch('/api/airsupport');
+      const res = await authFetch('/api/airsupport');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         aircraft?: AirSupportAircraft[];
@@ -985,7 +1001,7 @@ export default function App() {
     const nextVal = !pushPrefs.enabled;
     if (nextVal) {
       // Seed current alerts/broadcasts silently so re-enabling push never replays old backlog
-      for (const inc of incidents) seenAlertIdsRef.current.add(inc.incidentId);
+      for (const inc of incidents) markAlertSeen(inc.incidentId);
       if (broadcasts.length > 0) storage.setLastSeenBroadcastId(broadcasts[0].id);
       await requestNotificationPermission();
     }
@@ -1045,6 +1061,8 @@ export default function App() {
   const handleSignOut = async () => {
     await signOutFirebase();
     setRitHudIncident(null);
+    setRiskMapOpen(false);
+    setRiskMapFocus(null);
     setActiveTab('monitor');
   };
 
@@ -1129,9 +1147,15 @@ export default function App() {
     storage.saveFilters(next);
   };
 
+  // Silent baseline: mark all currently loaded incidents as seen without pushing when profiles change
+  const seedSeenFromCurrent = () => {
+    for (const inc of incidents) markAlertSeen(inc.incidentId);
+  };
+
   const handleSaveProfile = (name: string) => {
     const clean = name.trim().slice(0, 40);
     if (!clean) return;
+    seedSeenFromCurrent();
     const newProfile: SavedFilterProfile = {
       id: `prof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: clean,
@@ -1158,12 +1182,14 @@ export default function App() {
   };
 
   const handleToggleProfile = (id: string) => {
+    seedSeenFromCurrent();
     const next = filterProfiles.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p));
     setFilterProfiles(next);
     storage.saveFilterProfiles(next);
   };
 
   const handleDeleteProfile = (id: string) => {
+    seedSeenFromCurrent();
     const next = filterProfiles.filter((p) => p.id !== id);
     setFilterProfiles(next);
     storage.saveFilterProfiles(next);
@@ -1261,11 +1287,23 @@ export default function App() {
     region: string
   ) => {
     if (!user) throw new Error('Niet ingelogd');
-    await submitBetaFeedbackFs(user, category, message, region, extraAdminEmails);
+    await submitBetaFeedbackFs(user, category, message, region);
   };
 
   const handleOpenRitHud = (incident: Incident) => {
+    setRiskMapOpen(false);
     setRitHudIncident(incident);
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore scroll errors in restricted WebViews
+    }
+  };
+
+  const handleOpenRiskMap = (focus?: RiskMapFocus) => {
+    setRitHudIncident(null);
+    setRiskMapFocus(focus || null);
+    setRiskMapOpen(true);
     try {
       window.scrollTo(0, 0);
     } catch {
@@ -1275,6 +1313,7 @@ export default function App() {
 
   const handleSelectTab = (tab: NavTab) => {
     setRitHudIncident(null);
+    setRiskMapOpen(false);
     setActiveTab(tab);
     try {
       window.scrollTo(0, 0);
@@ -1375,10 +1414,28 @@ export default function App() {
 
         <main className="flex-1 min-h-0">
           <div
-            key={ritHudIncident ? `hud-${ritHudIncident.incidentId}` : activeTab}
+            key={riskMapOpen ? 'risk-map' : ritHudIncident ? `hud-${ritHudIncident.incidentId}` : activeTab}
             className="animate-p112-in"
           >
-          {ritHudIncident ? (
+          {riskMapOpen ? (
+            <ErrorBoundary
+              fallbackTitle="Risicokaart kon niet worden geopend"
+              resetLabel="← Terug naar Monitor"
+              onReset={() => {
+                setRiskMapOpen(false);
+                setRiskMapFocus(null);
+              }}
+            >
+              <RiskMapView
+                isDark={isDark}
+                initialFocus={riskMapFocus}
+                onBack={() => {
+                  setRiskMapOpen(false);
+                  setRiskMapFocus(null);
+                }}
+              />
+            </ErrorBoundary>
+          ) : ritHudIncident ? (
             <ErrorBoundary
               fallbackTitle="Rit-HUD kon niet worden geopend"
               resetLabel="← Terug naar Monitor"
@@ -1390,6 +1447,7 @@ export default function App() {
                 isFavorite={favoriteIds.has(ritHudIncident.incidentId)}
                 onToggleFavorite={toggleFavorite}
                 onBack={() => setRitHudIncident(null)}
+                onOpenRiskMap={(focus) => handleOpenRiskMap(focus)}
               />
             </ErrorBoundary>
           ) : activeTab === 'monitor' ? (
@@ -1414,11 +1472,13 @@ export default function App() {
                 activeProfilesCount={activeProfiles.length}
                 proximityRadiusKm={proximityRadiusKm}
                 proximityLiveActive={needsFilterLiveLocation}
+                userLocation={userLocation}
                 filterChipLabel={filterChipLabel}
                 onOpenFilters={() => handleSelectTab('filters')}
                 favoriteIds={favoriteIds}
                 onToggleFavorite={toggleFavorite}
                 onOpenRitHud={handleOpenRitHud}
+                onOpenRiskMap={() => handleOpenRiskMap()}
                 onRefresh={() => void fetchFeed()}
                 isDark={isDark}
                 themeMode={themeMode}
@@ -1529,8 +1589,14 @@ export default function App() {
                 admins={admins}
                 onAddCoAdmin={async (email) => {
                   await addCoAdminFs(email, user.uid);
+                  const nextExtras = Array.from(new Set([...extraAdminEmails, email.trim().toLowerCase()]));
+                  await syncCoAdminEmailsToCollections(nextExtras);
                 }}
-                onRemoveCoAdmin={removeCoAdminFs}
+                onRemoveCoAdmin={async (id) => {
+                  const nextExtras = admins.filter((a) => a.id !== id).map((a) => a.email);
+                  await removeCoAdminFs(id);
+                  await syncCoAdminEmailsToCollections(nextExtras);
+                }}
                 feedback={feedback}
                 onDeleteFeedback={deleteBetaFeedbackFs}
               />

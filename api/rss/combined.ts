@@ -6,17 +6,16 @@ import {
   handleMethodNotAllowed,
   sendJson,
 } from '../_lib/pulseApi.js';
+import { requireAuth } from '../_lib/auth.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleMethodNotAllowed(req, res)) return;
-  const city = getQueryParam(req, 'city');
-  const regions = getQueryParam(req, 'regions');
-  const disciplines = getQueryParam(req, 'disciplines');
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+
+  const city = getQueryParam(req, 'city').slice(0, 200);
+  const regions = getQueryParam(req, 'regions').slice(0, 200);
+  const disciplines = getQueryParam(req, 'disciplines').slice(0, 120);
   const result = await fetchRssCombined({ city, regions, disciplines });
-  sendJson(
-    res,
-    result.status,
-    result.body,
-    result.status === 200 ? 'public, s-maxage=15, stale-while-revalidate=30' : 'no-store'
-  );
+  sendJson(res, result.status, result.body, 'private, no-store');
 }

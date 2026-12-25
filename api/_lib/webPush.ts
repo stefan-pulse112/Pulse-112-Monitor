@@ -3,11 +3,14 @@ import type { PushSubscription } from 'web-push';
 
 interface StoredPushSub {
   subscription: PushSubscription;
+  ownerUid: string;
   createdAt: number;
   updatedAt: number;
 }
 
 const subscriptions = new Map<string, StoredPushSub>();
+const MAX_SUBS_PER_USER = 5;
+const MAX_TOTAL_SUBS = 2000;
 
 const ALLOWED_PUSH_HOST_SUFFIXES = [
   '.push.services.mozilla.com',
@@ -71,14 +74,23 @@ function ensureVapid(): { configured: boolean; publicKey: string | null } {
   return { configured: vapidConfigured, publicKey: cachedPublicKey };
 }
 
-export function getWebPushConfig(): { status: number; body: Record<string, unknown> } {
+export function getWebPushConfig(ownerUid: string): { status: number; body: Record<string, unknown> } {
   const { configured, publicKey } = ensureVapid();
+  let subscribed = false;
+  if (ownerUid) {
+    for (const stored of subscriptions.values()) {
+      if (stored.ownerUid === ownerUid) {
+        subscribed = true;
+        break;
+      }
+    }
+  }
   return {
     status: 200,
     body: {
       configured,
       publicKey: configured ? publicKey : null,
-      subscriberCount: subscriptions.size,
+      subscribed,
     },
   };
 }
@@ -101,7 +113,13 @@ function parseSubscriptionInput(input: unknown): PushSubscription | null {
   };
 }
 
-export function subscribeWebPush(body: unknown): { status: number; body: Record<string, unknown> } {
+export function subscribeWebPush(
+  body: unknown,
+  ownerUid: string
+): { status: number; body: Record<string, unknown> } {
+  if (!ownerUid) {
+    return { status: 401, body: { error: 'Inloggen vereist.' } };
+  }
   const { configured } = ensureVapid();
   if (!configured) {
     return {
@@ -116,17 +134,52 @@ export function subscribeWebPush(body: unknown): { status: number; body: Record<
   if (!sub) {
     return { status: 400, body: { error: 'Ongeldige Web Push-inschrijving.' } };
   }
-  const now = Date.now();
   const prev = subscriptions.get(sub.endpoint);
+  if (prev && prev.ownerUid !== ownerUid) {
+    // Re-binding an existing endpoint from another user is disallowed
+    return { status: 403, body: { error: 'Geen toestemming om deze inschrijving bij te werken.' } };
+  }
+
+  if (!prev) {
+    // Enforce per-user and global bounds
+    let userCount = 0;
+    let oldestKey: string | null = null;
+    let oldestTs = Infinity;
+    for (const [key, val] of subscriptions.entries()) {
+      if (val.ownerUid === ownerUid) {
+        userCount += 1;
+        if (val.updatedAt < oldestTs) {
+          oldestTs = val.updatedAt;
+          oldestKey = key;
+        }
+      }
+    }
+    if (userCount >= MAX_SUBS_PER_USER && oldestKey) {
+      subscriptions.delete(oldestKey);
+    }
+    if (subscriptions.size >= MAX_TOTAL_SUBS) {
+      const firstKey = subscriptions.keys().next().value;
+      if (firstKey) subscriptions.delete(firstKey);
+    }
+  }
+
+  const now = Date.now();
   subscriptions.set(sub.endpoint, {
     subscription: sub,
+    ownerUid,
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   });
   return { status: 200, body: { ok: true, subscribed: true } };
 }
 
-export function unsubscribeWebPush(body: unknown): { status: number; body: Record<string, unknown> } {
+export function unsubscribeWebPush(
+  body: unknown,
+  ownerUid: string
+): { status: number; body: Record<string, unknown> } {
+  if (!ownerUid) {
+    return { status: 401, body: { error: 'Inloggen vereist.' } };
+  }
   if (!body || typeof body !== 'object') {
     return { status: 400, body: { error: 'Endpoint ontbreekt.' } };
   }
@@ -134,16 +187,24 @@ export function unsubscribeWebPush(body: unknown): { status: number; body: Recor
     typeof (body as Record<string, unknown>).endpoint === 'string'
       ? String((body as Record<string, unknown>).endpoint).trim()
       : '';
-  if (!endpoint) {
+  if (!endpoint || endpoint.length > 2048) {
     return { status: 400, body: { error: 'Endpoint ontbreekt.' } };
+  }
+  const existing = subscriptions.get(endpoint);
+  if (existing && existing.ownerUid !== ownerUid) {
+    return { status: 403, body: { error: 'Geen toestemming om deze inschrijving te verwijderen.' } };
   }
   subscriptions.delete(endpoint);
   return { status: 200, body: { ok: true, subscribed: false } };
 }
 
 export async function sendTestWebPush(
-  body: unknown
+  body: unknown,
+  ownerUid: string
 ): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!ownerUid) {
+    return { status: 401, body: { error: 'Inloggen vereist.' } };
+  }
   const { configured } = ensureVapid();
   if (!configured) {
     return {
@@ -159,7 +220,7 @@ export async function sendTestWebPush(
       ? String((body as Record<string, unknown>).endpoint).trim()
       : '';
   const stored = endpoint ? subscriptions.get(endpoint) : undefined;
-  if (!stored) {
+  if (!stored || stored.ownerUid !== ownerUid) {
     return { status: 404, body: { error: 'Geen actieve Web Push-inschrijving gevonden.' } };
   }
   try {

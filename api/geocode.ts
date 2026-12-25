@@ -6,15 +6,14 @@ import {
   handleMethodNotAllowed,
   sendJson,
 } from './_lib/pulseApi.js';
+import { requireAuth } from './_lib/auth.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (handleMethodNotAllowed(req, res)) return;
-  const q = getQueryParam(req, 'q');
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+
+  const q = getQueryParam(req, 'q').slice(0, 160);
   const result = await fetchGeocode(q);
-  sendJson(
-    res,
-    result.status,
-    result.body,
-    result.status === 200 ? 'public, s-maxage=86400, stale-while-revalidate=604800' : 'no-store'
-  );
+  sendJson(res, result.status, result.body, 'private, no-store');
 }

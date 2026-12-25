@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -16,6 +16,8 @@ import {
   subscribeWebPush,
   unsubscribeWebPush,
 } from './api/_lib/webPush.js';
+import { requireAuth } from './api/_lib/auth.js';
+import { fetchRevNearby, fetchRevSites, fetchRevZones } from './api/_lib/revApi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,63 +25,106 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://rev-portaal.nl https://*.googleusercontent.com",
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://rev-portaal.nl",
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
+  // Baseline security headers on all responses (X-Frame-Options: DENY scoped to /api so preview iframe stays intact)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Content-Security-Policy', CSP_HEADER);
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, timestamp: Date.now() });
   });
 
   app.get('/api/rss/combined', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
     const result = await fetchRssCombined({
-      city: String(req.query.city || ''),
-      regions: String(req.query.regions || ''),
-      disciplines: String(req.query.disciplines || ''),
+      city: String(req.query.city || '').slice(0, 200),
+      regions: String(req.query.regions || '').slice(0, 200),
+      disciplines: String(req.query.disciplines || '').slice(0, 120),
     });
     res.status(result.status).json(result.body);
   });
 
-  app.get('/api/push/config', (_req: Request, res: Response) => {
-    const result = getWebPushConfig();
+  app.get('/api/push/config', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = getWebPushConfig(caller.uid);
     res.status(result.status).json(result.body);
   });
 
-  app.post('/api/push/subscribe', (req: Request, res: Response) => {
-    const result = subscribeWebPush(req.body);
+  app.post('/api/push/subscribe', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = subscribeWebPush(req.body, caller.uid);
     res.status(result.status).json(result.body);
   });
 
-  app.post('/api/push/unsubscribe', (req: Request, res: Response) => {
-    const result = unsubscribeWebPush(req.body);
+  app.post('/api/push/unsubscribe', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = unsubscribeWebPush(req.body, caller.uid);
     res.status(result.status).json(result.body);
   });
 
   app.post('/api/push/test', async (req: Request, res: Response) => {
-    const result = await sendTestWebPush(req.body);
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = await sendTestWebPush(req.body, caller.uid);
     res.status(result.status).json(result.body);
   });
 
   app.get('/api/rss', async (req: Request, res: Response) => {
-    const result = await fetchRssSingle(String(req.query.source || 'all'));
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = await fetchRssSingle(String(req.query.source || 'all').slice(0, 32));
     res.status(result.status).json(result.body);
   });
 
   app.get('/api/geocode', async (req: Request, res: Response) => {
-    const result = await fetchGeocode(String(req.query.q || ''));
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const result = await fetchGeocode(String(req.query.q || '').slice(0, 160));
     res.status(result.status).json(result.body);
   });
 
   app.get('/api/stations', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
     const result = await fetchStations(
       Number(req.query.lat),
       Number(req.query.lon),
-      String(req.query.discipline || 'BRANDWEER')
+      String(req.query.discipline || 'BRANDWEER').slice(0, 32)
     );
     res.status(result.status).json(result.body);
   });
 
   app.get('/api/route', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
     const result = await fetchRoute(
       Number(req.query.fromLat),
       Number(req.query.fromLon),
@@ -89,9 +134,45 @@ async function startServer() {
     res.status(result.status).json(result.body);
   });
 
-  app.get('/api/airsupport', async (_req: Request, res: Response) => {
+  app.get('/api/airsupport', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
     const result = await fetchAirSupportAircraft();
     res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/rev', async (req: Request, res: Response) => {
+    const caller = await requireAuth(req, res);
+    if (!caller) return;
+    const action = String(req.query.action || 'sites').trim().toLowerCase();
+    if (action === 'sites') {
+      const q = String(req.query.q || '').slice(0, 80);
+      const result = q
+        ? await fetchRevSites({ q })
+        : await fetchRevSites({
+            minLat: Number(req.query.minLat),
+            minLon: Number(req.query.minLon),
+            maxLat: Number(req.query.maxLat),
+            maxLon: Number(req.query.maxLon),
+          });
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (action === 'zones') {
+      const result = await fetchRevZones(String(req.query.siteId || '').slice(0, 120));
+      res.status(result.status).json(result.body);
+      return;
+    }
+    if (action === 'nearby') {
+      const result = await fetchRevNearby(
+        Number(req.query.lat),
+        Number(req.query.lon),
+        Number(req.query.radiusM || '850')
+      );
+      res.status(result.status).json(result.body);
+      return;
+    }
+    res.status(400).json({ error: 'Ongeldige REV-actie.' });
   });
 
   if (!isProd) {
@@ -116,7 +197,7 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Server start fout:', err);
+startServer().catch(() => {
+  console.error('Server kon niet starten.');
   process.exit(1);
 });

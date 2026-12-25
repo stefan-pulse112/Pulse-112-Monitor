@@ -12,6 +12,7 @@ import {
   ChangelogEntry,
 } from '../types/pulse';
 import { PRIMARY_ADMIN_EMAIL } from '../lib/storage';
+import { isSafeHttpsOrEmpty, sanitizeHttpsUrl } from '../lib/urlSafety';
 
 interface AdminViewProps {
   currentEmail: string;
@@ -629,19 +630,27 @@ export function AdminView({
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  runAction(
+                onClick={() => {
+                  if (!isSafeHttpsOrEmpty(draftUrl)) {
+                    setStatusMsg({
+                      type: 'err',
+                      text: 'Download-URL moet beginnen met https:// en mag geen spaties bevatten.',
+                    });
+                    return;
+                  }
+                  const cleanUrl = draftUrl.trim() ? sanitizeHttpsUrl(draftUrl.trim()) : '';
+                  void runAction(
                     () =>
                       onSaveConfig({
                         ...config,
                         announcementBanner: draftBanner,
                         minVersionCode: draftMinVer,
-                        downloadUrl: draftUrl,
+                        downloadUrl: cleanUrl,
                         updatedAt: Date.now(),
                       }),
                     'Globale instellingen opgeslagen in Firestore.'
-                  )
-                }
+                  );
+                }}
                 className="w-full min-h-[42px] rounded-xl p112-primary-bg text-xs font-semibold"
               >
                 Configuratie opslaan
