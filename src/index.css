@@ -107,7 +107,7 @@ html, body {
 }
 
 .dark .p112-map-tiles .p112-base-tile img.leaflet-tile {
-  filter: invert(92%) hue-rotate(180deg) brightness(0.88) contrast(0.92) saturate(0.75);
+  filter: invert(90%) hue-rotate(180deg) brightness(0.9) contrast(0.94) saturate(0.75);
 }
 
 .leaflet-control-attribution {
@@ -225,6 +225,19 @@ html, body {
   animation: p112RadarPing 1.9s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
+@keyframes p112FadeOnly {
+  from {
+    opacity: 0.01;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-p112-fade {
+  animation: p112FadeOnly 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .p112-collapse {
   display: grid;
   transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
@@ -247,6 +260,7 @@ html, body {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-p112-in,
+  .animate-p112-fade,
   .animate-p112-card,
   .animate-p112-banner,
   .animate-p112-icon,

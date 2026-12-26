@@ -76,13 +76,24 @@ import { FavoritesView } from './components/FavoritesView';
 import { FiltersView } from './components/FiltersView';
 import { SystemView } from './components/SystemView';
 import { AdminView } from './components/AdminView';
-import { RitHudView } from './components/RitHudView';
+import { RitHudView, type RitLocationResolved } from './components/RitHudView';
 import { RiskMapView, type RiskMapFocus } from './components/RiskMapView';
+import {
+  LIVESTREAM_PACE_PRESETS,
+  LivestreamHud,
+  type LivestreamPace,
+  type LivestreamStage,
+} from './components/LivestreamHud';
 import { BetaGateView } from './components/BetaGateView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 const MAX_PUSH_AGE_MS = 15 * 60_000;
 const MAX_SEEN_IDS = 2000;
+const ESC_HOLD_EXIT_MS = 2_000;
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 
 function resolveIsDark(mode: ThemeMode): boolean {
   if (mode === 'dark') return true;
@@ -225,6 +236,33 @@ export default function App() {
   const [ritHudIncident, setRitHudIncident] = useState<Incident | null>(null);
   const [riskMapOpen, setRiskMapOpen] = useState(false);
   const [riskMapFocus, setRiskMapFocus] = useState<RiskMapFocus | null>(null);
+
+  // Automated Livestream Mode state (admin-controlled, exits via 2s Esc hold)
+  const [livestreamEnabled, setLivestreamEnabled] = useState(false);
+  const [livestreamFilterMode, setLivestreamFilterMode] = useState<'all' | 'filtered'>('all');
+  const [livestreamPace, setLivestreamPace] = useState<LivestreamPace>('normal');
+  const [livestreamQueue, setLivestreamQueue] = useState<Incident[]>([]);
+  const [livestreamCurrent, setLivestreamCurrent] = useState<Incident | null>(null);
+  const [livestreamStage, setLivestreamStage] = useState<LivestreamStage>('idle');
+  const [livestreamStageStartedAt, setLivestreamStageStartedAt] = useState(0);
+  const [livestreamStageDurationMs, setLivestreamStageDurationMs] = useState(
+    LIVESTREAM_PACE_PRESETS.normal.ritMs
+  );
+  const [livestreamResolvedLoc, setLivestreamResolvedLoc] = useState<RitLocationResolved | null>(null);
+  const [escHoldProgress, setEscHoldProgress] = useState(0);
+
+  const livestreamEnabledRef = useRef(livestreamEnabled);
+  livestreamEnabledRef.current = livestreamEnabled;
+  const livestreamFilterModeRef = useRef(livestreamFilterMode);
+  livestreamFilterModeRef.current = livestreamFilterMode;
+  const livestreamPaceRef = useRef(livestreamPace);
+  livestreamPaceRef.current = livestreamPace;
+  const livestreamCurrentRef = useRef(livestreamCurrent);
+  livestreamCurrentRef.current = livestreamCurrent;
+  const livestreamResolvedLocRef = useRef(livestreamResolvedLoc);
+  livestreamResolvedLocRef.current = livestreamResolvedLoc;
+  const escHoldStartRef = useRef<number | null>(null);
+  const escHoldRafRef = useRef<number | null>(null);
 
   // Firebase Auth & Beta Access Gate state
   const [user, setUser] = useState<User | null>(null);
@@ -696,6 +734,29 @@ export default function App() {
               }
             }
           }
+          if (livestreamEnabledRef.current && freshNew.length > 0) {
+            const matching = freshNew.filter((inc) => {
+              if (livestreamFilterModeRef.current === 'all') return true;
+              if (isAirSupport(inc)) return true;
+              return incidentMatchesActiveFiltersOrProfiles(
+                inc,
+                filtersRef.current,
+                filterProfilesRef.current,
+                userLocationRef.current
+              );
+            });
+            if (matching.length > 0) {
+              const ordered = [...matching].reverse();
+              setLivestreamQueue((prev) => {
+                const seenIds = new Set(prev.map((i) => i.incidentId));
+                const activeId = livestreamCurrentRef.current?.incidentId;
+                const additions = ordered.filter(
+                  (i) => i.incidentId !== activeId && !seenIds.has(i.incidentId)
+                );
+                return additions.length > 0 ? [...prev, ...additions] : prev;
+              });
+            }
+          }
           if (pushPrefsRef.current.enabled && freshNew.length > 0) {
             for (const inc of freshNew.slice(0, 3)) {
               if (!pushPrefsRef.current.enabled) break;
@@ -1072,12 +1133,295 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    stopLivestream();
     await signOutFirebase();
     setRitHudIncident(null);
     setRiskMapOpen(false);
     setRiskMapFocus(null);
     setActiveTab('monitor');
   };
+
+  const stopLivestream = useCallback(() => {
+    if (escHoldRafRef.current !== null) {
+      window.cancelAnimationFrame(escHoldRafRef.current);
+      escHoldRafRef.current = null;
+    }
+    escHoldStartRef.current = null;
+    setEscHoldProgress(0);
+    setLivestreamEnabled(false);
+    setLivestreamQueue([]);
+    setLivestreamCurrent(null);
+    setLivestreamStage('idle');
+    setLivestreamResolvedLoc(null);
+    setRitHudIncident(null);
+    setRiskMapOpen(false);
+    setRiskMapFocus(null);
+    setActiveTab('monitor');
+  }, []);
+
+  const handleToggleLivestream = useCallback(
+    (next: boolean) => {
+      if (!next) {
+        stopLivestream();
+        return;
+      }
+      setRitHudIncident(null);
+      setRiskMapOpen(false);
+      setRiskMapFocus(null);
+      setLivestreamQueue([]);
+      setLivestreamCurrent(null);
+      setLivestreamStage('idle');
+      setLivestreamResolvedLoc(null);
+      setLivestreamEnabled(true);
+      setActiveTab('monitor');
+    },
+    [stopLivestream]
+  );
+
+  // Dequeue next live incident only when nothing is currently playing
+  useEffect(() => {
+    if (!livestreamEnabled || livestreamCurrent || livestreamQueue.length === 0) return;
+    const [nextInc, ...rest] = livestreamQueue;
+    setLivestreamQueue(rest);
+    setLivestreamCurrent(nextInc);
+    setLivestreamResolvedLoc(null);
+    const preset = LIVESTREAM_PACE_PRESETS[livestreamPaceRef.current];
+    setLivestreamStage('rit');
+    setLivestreamStageStartedAt(Date.now());
+    setLivestreamStageDurationMs(preset.ritMs);
+    setRitHudIncident(null);
+    setRiskMapOpen(false);
+    setRiskMapFocus(null);
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore
+    }
+  }, [livestreamEnabled, livestreamCurrent, livestreamQueue]);
+
+  // Pre-resolve coordinates & nearby REV site as soon as a livestream incident starts
+  useEffect(() => {
+    if (!livestreamEnabled || !livestreamCurrent) return;
+    let cancelled = false;
+    const inc = livestreamCurrent;
+
+    async function prefetchLocationAndRev() {
+      let lat: number | undefined =
+        typeof inc.latitude === 'number' && Number.isFinite(inc.latitude)
+          ? inc.latitude
+          : undefined;
+      let lon: number | undefined =
+        typeof inc.longitude === 'number' && Number.isFinite(inc.longitude)
+          ? inc.longitude
+          : undefined;
+
+      if (lat === undefined || lon === undefined) {
+        const q = [inc.street, inc.city].filter(Boolean).join(', ');
+        if (q.length >= 3) {
+          try {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), 4500);
+            const gr = await authFetch(`/api/geocode?q=${encodeURIComponent(q)}`, {
+              signal: controller.signal,
+            });
+            window.clearTimeout(timer);
+            if (gr.ok) {
+              const g = (await gr.json()) as { lat?: number; lon?: number };
+              if (Number.isFinite(g.lat) && Number.isFinite(g.lon)) {
+                lat = g.lat;
+                lon = g.lon;
+              }
+            }
+          } catch {
+            // Fall through to approximate centroid
+          }
+        }
+      }
+
+      if (lat === undefined || lon === undefined) {
+        const approx = resolveApproxCoords(inc);
+        if (approx && Number.isFinite(approx[0]) && Number.isFinite(approx[1])) {
+          [lat, lon] = approx;
+        }
+      }
+
+      if (cancelled || lat === undefined || lon === undefined) return;
+      setLivestreamResolvedLoc((prev) => prev ?? { lat: lat!, lon: lon!, riskSite: null });
+
+      try {
+        const rr = await authFetch(`/api/rev?action=nearby&lat=${lat}&lon=${lon}&radiusM=850`);
+        if (!rr.ok || cancelled) return;
+        const rj = (await rr.json()) as {
+          nearest?: {
+            siteId: string;
+            name: string;
+            lat: number;
+            lon: number;
+            distanceMeters?: number;
+          } | null;
+        };
+        if (!cancelled && rj.nearest && rj.nearest.name) {
+          setLivestreamResolvedLoc({
+            lat: lat!,
+            lon: lon!,
+            riskSite: rj.nearest,
+          });
+        }
+      } catch {
+        // Optional REV lookup failure should never halt livestream
+      }
+    }
+
+    void prefetchLocationAndRev();
+    return () => {
+      cancelled = true;
+    };
+  }, [livestreamEnabled, livestreamCurrent]);
+
+  // Automated stage progression: real Rit-HUD (butter-smooth eased rAF auto-scroll) -> real REV-kaart -> idle/next queued
+  useEffect(() => {
+    if (!livestreamEnabled || !livestreamCurrent || livestreamStage === 'idle') return;
+
+    const preset = LIVESTREAM_PACE_PRESETS[livestreamPaceRef.current];
+    const duration = livestreamStage === 'rit' ? preset.ritMs : preset.revMs;
+    let scrollRafId: number | null = null;
+    let scrollStartTimer: number | null = null;
+
+    if (livestreamStage === 'rit') {
+      // Hold top -> glide smoothly down -> hold bottom -> glide gently back up before REV map
+      const holdTopMs = Math.round(duration * 0.22);
+      const glideDownMs = Math.round(duration * 0.28);
+      const holdBottomMs = Math.round(duration * 0.28);
+      const glideUpMs = Math.round(duration * 0.16);
+      const animStart = Date.now() + holdTopMs;
+
+      const animateScroll = () => {
+        const now = Date.now();
+        const elapsed = now - animStart;
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+
+        if (maxScroll > 80) {
+          if (elapsed < glideDownMs) {
+            const p = easeInOutCubic(Math.min(1, Math.max(0, elapsed / glideDownMs)));
+            window.scrollTo(0, Math.round(maxScroll * p));
+          } else if (elapsed < glideDownMs + holdBottomMs) {
+            // Keep cleanly at bottom so countdown & timeline stay framed
+          } else if (elapsed < glideDownMs + holdBottomMs + glideUpMs) {
+            const upElapsed = elapsed - glideDownMs - holdBottomMs;
+            const p = easeInOutCubic(Math.min(1, Math.max(0, upElapsed / glideUpMs)));
+            window.scrollTo(0, Math.round(maxScroll * (1 - p)));
+          } else {
+            return;
+          }
+        }
+        scrollRafId = window.requestAnimationFrame(animateScroll);
+      };
+
+      scrollStartTimer = window.setTimeout(() => {
+        scrollRafId = window.requestAnimationFrame(animateScroll);
+      }, holdTopMs);
+    }
+
+    const timer = window.setTimeout(() => {
+      if (livestreamStage === 'rit') {
+        const resolved = livestreamResolvedLocRef.current;
+        const hasFallbackCoords =
+          (typeof livestreamCurrent.latitude === 'number' &&
+            Number.isFinite(livestreamCurrent.latitude) &&
+            typeof livestreamCurrent.longitude === 'number' &&
+            Number.isFinite(livestreamCurrent.longitude)) ||
+          Boolean(resolveApproxCoords(livestreamCurrent));
+        if (resolved || hasFallbackCoords) {
+          setLivestreamStage('rev');
+          setLivestreamStageStartedAt(Date.now());
+          setLivestreamStageDurationMs(preset.revMs);
+          try {
+            window.scrollTo(0, 0);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+      }
+      // Finished this incident -> clear so next queued incident starts, or stay on Monitor
+      setLivestreamCurrent(null);
+      setLivestreamStage('idle');
+      setLivestreamResolvedLoc(null);
+      try {
+        window.scrollTo(0, 0);
+      } catch {
+        // Ignore
+      }
+    }, duration);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (scrollStartTimer !== null) window.clearTimeout(scrollStartTimer);
+      if (scrollRafId !== null) window.cancelAnimationFrame(scrollRafId);
+    };
+  }, [livestreamEnabled, livestreamCurrent, livestreamStage]);
+
+  // Hold Escape key for 2 seconds to turn off Livestream mode
+  useEffect(() => {
+    if (!livestreamEnabled) {
+      if (escHoldRafRef.current !== null) {
+        window.cancelAnimationFrame(escHoldRafRef.current);
+        escHoldRafRef.current = null;
+      }
+      escHoldStartRef.current = null;
+      setEscHoldProgress(0);
+      return;
+    }
+
+    const resetHold = () => {
+      if (escHoldRafRef.current !== null) {
+        window.cancelAnimationFrame(escHoldRafRef.current);
+        escHoldRafRef.current = null;
+      }
+      escHoldStartRef.current = null;
+      setEscHoldProgress(0);
+    };
+
+    const tick = () => {
+      if (escHoldStartRef.current === null) return;
+      const elapsed = Date.now() - escHoldStartRef.current;
+      const pct = Math.min(1, elapsed / ESC_HOLD_EXIT_MS);
+      setEscHoldProgress(pct);
+      if (elapsed >= ESC_HOLD_EXIT_MS) {
+        stopLivestream();
+        return;
+      }
+      escHoldRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat) return;
+      if (escHoldStartRef.current !== null) return;
+      escHoldStartRef.current = Date.now();
+      setEscHoldProgress(0);
+      escHoldRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') resetHold();
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) resetHold();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', resetHold);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', resetHold);
+      document.removeEventListener('visibilitychange', onVisibility);
+      resetHold();
+    };
+  }, [livestreamEnabled, stopLivestream]);
 
   const handleRedeemInvite = async (code: string) => {
     if (!user) throw new Error('Log eerst in met Google.');
@@ -1154,6 +1498,59 @@ export default function App() {
   }, [activeProfiles.length, filters]);
 
   const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.incidentId)), [favorites]);
+
+  const livestreamRevFocus = useMemo<RiskMapFocus | null>(() => {
+    if (!livestreamCurrent) return null;
+    if (livestreamResolvedLoc) {
+      return {
+        lat: livestreamResolvedLoc.riskSite?.lat ?? livestreamResolvedLoc.lat,
+        lon: livestreamResolvedLoc.riskSite?.lon ?? livestreamResolvedLoc.lon,
+        siteId: livestreamResolvedLoc.riskSite?.siteId,
+        siteName: livestreamResolvedLoc.riskSite?.name,
+      };
+    }
+    if (
+      typeof livestreamCurrent.latitude === 'number' &&
+      Number.isFinite(livestreamCurrent.latitude) &&
+      typeof livestreamCurrent.longitude === 'number' &&
+      Number.isFinite(livestreamCurrent.longitude)
+    ) {
+      return { lat: livestreamCurrent.latitude, lon: livestreamCurrent.longitude };
+    }
+    const approx = resolveApproxCoords(livestreamCurrent);
+    if (approx && Number.isFinite(approx[0]) && Number.isFinite(approx[1])) {
+      return { lat: approx[0], lon: approx[1] };
+    }
+    return null;
+  }, [livestreamCurrent, livestreamResolvedLoc]);
+
+  const handleTestLivestreamLatest = useCallback(() => {
+    const pool =
+      livestreamFilterMode === 'filtered' && filteredIncidents.length > 0
+        ? filteredIncidents
+        : monitorBaseIncidents.length > 0
+          ? monitorBaseIncidents
+          : incidents;
+    const target = pool[0];
+    if (!target) return;
+    setRitHudIncident(null);
+    setRiskMapOpen(false);
+    setRiskMapFocus(null);
+    setActiveTab('monitor');
+    setLivestreamEnabled(true);
+    setLivestreamQueue([]);
+    setLivestreamCurrent(target);
+    setLivestreamResolvedLoc(null);
+    const preset = LIVESTREAM_PACE_PRESETS[livestreamPaceRef.current];
+    setLivestreamStage('rit');
+    setLivestreamStageStartedAt(Date.now());
+    setLivestreamStageDurationMs(preset.ritMs);
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore
+    }
+  }, [livestreamFilterMode, filteredIncidents, monitorBaseIncidents, incidents]);
 
   const updateFilters = (next: FilterState) => {
     setFilters(next);
@@ -1390,15 +1787,15 @@ export default function App() {
       }}
     >
       <div className="min-h-dvh p112-bg p112-text pt-safe px-safe flex flex-col">
-        <OfflineBanner />
-        <InstallBanner />
-        {pushPrefs.enabled && activeBroadcast && (
+        {!livestreamEnabled && <OfflineBanner />}
+        {!livestreamEnabled && <InstallBanner />}
+        {!livestreamEnabled && pushPrefs.enabled && activeBroadcast && (
           <BroadcastBanner
             broadcast={activeBroadcast}
             onDismiss={() => setActiveBroadcast(null)}
           />
         )}
-        {pushPrefs.enabled && pushPrefs.inAppBanners && !activeBroadcast && airToast && (
+        {!livestreamEnabled && pushPrefs.enabled && pushPrefs.inAppBanners && !activeBroadcast && airToast && (
           <BroadcastBanner
             broadcast={{
               id: 'alert-toast',
@@ -1427,10 +1824,78 @@ export default function App() {
 
         <main className="flex-1 min-h-0">
           <div
-            key={riskMapOpen ? 'risk-map' : ritHudIncident ? `hud-${ritHudIncident.incidentId}` : activeTab}
-            className="animate-p112-in"
+            key={
+              livestreamEnabled && livestreamCurrent
+                ? `ls-${livestreamCurrent.incidentId}-${livestreamStage}`
+                : riskMapOpen
+                  ? 'risk-map'
+                  : ritHudIncident
+                    ? `hud-${ritHudIncident.incidentId}`
+                    : activeTab
+            }
+            className={
+              riskMapOpen ||
+              ritHudIncident ||
+              (livestreamEnabled && livestreamCurrent) ||
+              activeTab === 'monitor' ||
+              activeTab === 'luchtsteun' ||
+              activeTab === 'filters'
+                ? 'animate-p112-fade'
+                : 'animate-p112-in'
+            }
           >
-          {riskMapOpen ? (
+          {livestreamEnabled && livestreamCurrent ? (
+            livestreamStage === 'rit' ? (
+              <ErrorBoundary
+                fallbackTitle="Livestream Rit-HUD kon niet worden geopend"
+                resetLabel="Volgende melding"
+                onReset={() => {
+                  setLivestreamCurrent(null);
+                  setLivestreamStage('idle');
+                }}
+              >
+                <RitHudView
+                  incident={livestreamCurrent}
+                  isDark={isDark}
+                  isFavorite={favoriteIds.has(livestreamCurrent.incidentId)}
+                  onToggleFavorite={toggleFavorite}
+                  onBack={() => {}}
+                  onOpenRiskMap={() => {}}
+                  livestreamMode
+                  onLocationResolved={(info) => {
+                    setLivestreamResolvedLoc((prev) => ({
+                      lat: info.lat,
+                      lon: info.lon,
+                      riskSite: info.riskSite ?? prev?.riskSite ?? null,
+                    }));
+                  }}
+                />
+              </ErrorBoundary>
+            ) : (
+              <ErrorBoundary
+                fallbackTitle="Livestream Risicokaart kon niet worden geopend"
+                resetLabel="Volgende melding"
+                onReset={() => {
+                  setLivestreamCurrent(null);
+                  setLivestreamStage('idle');
+                }}
+              >
+                <RiskMapView
+                  isDark={isDark}
+                  initialFocus={livestreamRevFocus}
+                  livestreamMode
+                  livestreamLabel={
+                    formatAlertTitle(
+                      livestreamCurrent.title || livestreamCurrent.readableSummary,
+                      livestreamCurrent.street,
+                      livestreamCurrent.city
+                    ) || undefined
+                  }
+                  onBack={() => {}}
+                />
+              </ErrorBoundary>
+            )
+          ) : riskMapOpen ? (
             <ErrorBoundary
               fallbackTitle="Risicokaart kon niet worden geopend"
               resetLabel="← Terug naar Monitor"
@@ -1612,6 +2077,15 @@ export default function App() {
                 }}
                 feedback={feedback}
                 onDeleteFeedback={deleteBetaFeedbackFs}
+                livestreamEnabled={livestreamEnabled}
+                livestreamFilterMode={livestreamFilterMode}
+                livestreamPace={livestreamPace}
+                livestreamQueueCount={livestreamQueue.length}
+                hasLiveIncidents={incidents.length > 0}
+                onToggleLivestream={handleToggleLivestream}
+                onChangeLivestreamFilterMode={setLivestreamFilterMode}
+                onChangeLivestreamPace={setLivestreamPace}
+                onTestLivestreamLatest={handleTestLivestreamLatest}
               />
             )
           )}
@@ -1619,13 +2093,30 @@ export default function App() {
         </main>
 
         <FloatingBottomNav
-          activeTab={ritHudIncident ? 'monitor' : activeTab}
-          onSelect={handleSelectTab}
+          activeTab={
+            livestreamEnabled && livestreamCurrent
+              ? 'monitor'
+              : ritHudIncident
+                ? 'monitor'
+                : activeTab
+          }
+          onSelect={livestreamEnabled ? () => {} : handleSelectTab}
           favoritesCount={favorites.length}
           showAdmin={isAdmin}
           activeFilterCount={activeFilterCount}
           airSupportCount={airSupportIncidents.length}
         />
+
+        {livestreamEnabled && (
+          <LivestreamHud
+            stage={livestreamStage}
+            incident={livestreamCurrent}
+            queueCount={livestreamQueue.length}
+            stageStartedAt={livestreamStageStartedAt}
+            stageDurationMs={livestreamStageDurationMs}
+            escHoldProgress={escHoldProgress}
+          />
+        )}
       </div>
     </ErrorBoundary>
   );

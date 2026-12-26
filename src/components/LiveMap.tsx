@@ -3,7 +3,12 @@ import L from 'leaflet';
 import { Incident, RouteEstimate } from '../types/pulse';
 import { DISCIPLINE_META, getDisciplineHex, getPriorityHex } from '../lib/theme';
 import { formatAlertTitle, resolveApproxCoords } from '../lib/geo';
-import { ensureLeafletZoomGuard, safeRemoveLeafletMap } from '../lib/leafletSafe';
+import {
+  createBaseTileLayer,
+  ensureLeafletZoomGuard,
+  getBaseTileUrl,
+  safeRemoveLeafletMap,
+} from '../lib/leafletSafe';
 
 interface LiveMapProps {
   incidents: Incident[];
@@ -35,6 +40,7 @@ export function LiveMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const osmLayerRef = useRef<L.TileLayer | null>(null);
   const onSelectRef = useRef(onSelectIncident);
   onSelectRef.current = onSelectIncident;
   const onOpenDetailsRef = useRef(onOpenDetails);
@@ -42,58 +48,68 @@ export function LiveMap({
 
   // Initialize Leaflet map once
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
     ensureLeafletZoomGuard();
 
-    const map = L.map(containerRef.current, {
+    const map = L.map(el, {
       center: [52.1326, 5.2913],
       zoom: compact ? 11 : 7,
       zoomControl: !compact,
       attributionControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      className: 'p112-base-tile',
-      maxZoom: 18,
-      maxNativeZoom: 18,
-      keepBuffer: 4,
-      updateWhenZooming: false,
-      attribution: '&copy; OpenStreetMap',
-    }).addTo(map);
+    const osmPane = map.createPane('osmBase');
+    osmPane.style.zIndex = '200';
 
+    const osmLayer = createBaseTileLayer(isDark, { pane: 'osmBase' }).addTo(map);
+
+    osmLayerRef.current = osmLayer;
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const resizeTimer = window.setTimeout(() => {
-      if (mapRef.current === map) {
-        try {
-          map.invalidateSize();
-        } catch {
-          // Ignore if unmounted
+    const safeInvalidate = (forceRedraw = false) => {
+      if (mapRef.current !== map) return;
+      try {
+        map.invalidateSize({ animate: false, pan: false, debounceMoveend: true });
+        if (forceRedraw) {
+          osmLayer.redraw();
         }
+      } catch {
+        // Ignore if unmounted
       }
-    }, 150);
+    };
+
+    const obs =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => safeInvalidate(false))
+        : null;
+    if (obs) obs.observe(el);
+
+    // Staggered settle passes so tiles always fill the frame after tab switches or collapse transitions
+    const rafId = window.requestAnimationFrame(() => safeInvalidate(false));
+    const settle1 = window.setTimeout(() => safeInvalidate(true), 180);
+    const settle2 = window.setTimeout(() => safeInvalidate(true), 600);
 
     return () => {
-      window.clearTimeout(resizeTimer);
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settle1);
+      window.clearTimeout(settle2);
+      if (obs) obs.disconnect();
       mapRef.current = null;
       layerGroupRef.current = null;
+      osmLayerRef.current = null;
       safeRemoveLeafletMap(map);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compact]);
 
-  // Handle container resize cleanly
+  // Swap basemap seamlessly between light Voyager and native Dark Matter tiles
   useEffect(() => {
-    const el = containerRef.current;
-    const map = mapRef.current;
-    if (!el || !map) return;
-
-    const obs = new ResizeObserver(() => {
-      map.invalidateSize();
-    });
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
+    const layer = osmLayerRef.current;
+    if (!layer) return;
+    layer.setUrl(getBaseTileUrl(isDark));
+  }, [isDark]);
 
   // Draw markers, radius ring, and optional Rit-HUD route
   useEffect(() => {

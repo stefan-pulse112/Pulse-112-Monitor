@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { ensureLeafletZoomGuard, safeRemoveLeafletMap } from '../lib/leafletSafe';
+import {
+  createBaseTileLayer,
+  ensureLeafletZoomGuard,
+  getBaseTileUrl,
+  safeRemoveLeafletMap,
+} from '../lib/leafletSafe';
 import {
   Bell,
   BellOff,
@@ -89,6 +94,7 @@ export function AirSupportView({
 }: AirSupportViewProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const baseTileRef = useRef<L.TileLayer | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [pushModalOpen, setPushModalOpen] = useState(false);
@@ -110,52 +116,63 @@ export function AirSupportView({
 
   // Initialize Leaflet map centered on NL
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    const el = mapContainerRef.current;
+    if (!el || mapRef.current) return;
     ensureLeafletZoomGuard();
-    const map = L.map(mapContainerRef.current, {
+    const map = L.map(el, {
       center: [52.1326, 5.2913],
       zoom: 7,
       zoomControl: true,
       attributionControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      className: 'p112-base-tile',
-      maxZoom: 18,
-      maxNativeZoom: 18,
-      keepBuffer: 4,
-      updateWhenZooming: false,
-      attribution: '&copy; OpenStreetMap',
-    }).addTo(map);
+    const osmPane = map.createPane('osmBase');
+    osmPane.style.zIndex = '200';
+    const baseLayer = createBaseTileLayer(isDark, { pane: 'osmBase' }).addTo(map);
+    baseTileRef.current = baseLayer;
 
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const timer = window.setTimeout(() => {
-      if (mapRef.current === map) {
-        try {
-          map.invalidateSize();
-        } catch {
-          // Ignore if unmounted
-        }
+    const safeInvalidate = (forceRedraw = false) => {
+      if (mapRef.current !== map) return;
+      try {
+        map.invalidateSize({ animate: false, pan: false, debounceMoveend: true });
+        if (forceRedraw) baseLayer.redraw();
+      } catch {
+        // Ignore if unmounted
       }
-    }, 150);
+    };
+
+    const obs =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => safeInvalidate(false))
+        : null;
+    if (obs) obs.observe(el);
+
+    const rafId = window.requestAnimationFrame(() => safeInvalidate(false));
+    const settle1 = window.setTimeout(() => safeInvalidate(true), 180);
+    const settle2 = window.setTimeout(() => safeInvalidate(true), 600);
+
     return () => {
-      window.clearTimeout(timer);
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settle1);
+      window.clearTimeout(settle2);
+      if (obs) obs.disconnect();
       mapRef.current = null;
+      baseTileRef.current = null;
       layerGroupRef.current = null;
       safeRemoveLeafletMap(map);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Swap basemap seamlessly between light Voyager and native Dark Matter tiles
   useEffect(() => {
-    const el = mapContainerRef.current;
-    const map = mapRef.current;
-    if (!el || !map) return;
-    const obs = new ResizeObserver(() => map.invalidateSize());
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
+    const layer = baseTileRef.current;
+    if (!layer) return;
+    layer.setUrl(getBaseTileUrl(isDark));
+  }, [isDark]);
 
   // Draw standplaatsen, 5 km user circle, flight tracks & live helicopters
   useEffect(() => {

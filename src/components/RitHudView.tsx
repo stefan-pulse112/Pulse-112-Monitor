@@ -41,6 +41,18 @@ interface NearbyRiskSite {
   lon: number;
 }
 
+export interface RitLocationResolved {
+  lat: number;
+  lon: number;
+  riskSite?: {
+    siteId: string;
+    name: string;
+    lat: number;
+    lon: number;
+    distanceMeters?: number;
+  } | null;
+}
+
 interface RitHudViewProps {
   incident: Incident;
   isDark: boolean;
@@ -48,6 +60,8 @@ interface RitHudViewProps {
   onToggleFavorite: (incident: Incident) => void;
   onBack: () => void;
   onOpenRiskMap?: (focus: RiskMapFocus) => void;
+  livestreamMode?: boolean;
+  onLocationResolved?: (info: RitLocationResolved) => void;
 }
 
 type LoadStage = 'geocode' | 'station' | 'route' | 'done';
@@ -59,6 +73,8 @@ export function RitHudView({
   onToggleFavorite,
   onBack,
   onOpenRiskMap,
+  livestreamMode = false,
+  onLocationResolved,
 }: RitHudViewProps) {
   const [route, setRoute] = useState<RouteEstimate | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,6 +170,7 @@ export function RitHudView({
       }
 
       if (cancelled) return;
+      onLocationResolved?.({ lat: targetLat, lon: targetLon, riskSite: null });
       setLoadStage('station');
 
       // Check real public REV data for hazardous-substances sites within 850m (non-blocking)
@@ -165,6 +182,17 @@ export function RitHudView({
           const rj = (await rr.json()) as { nearest?: NearbyRiskSite | null };
           if (!cancelled && rj.nearest && rj.nearest.name) {
             setNearbyRiskSite(rj.nearest);
+            onLocationResolved?.({
+              lat: targetLat!,
+              lon: targetLon!,
+              riskSite: {
+                siteId: rj.nearest.siteId,
+                name: rj.nearest.name,
+                lat: rj.nearest.lat,
+                lon: rj.nearest.lon,
+                distanceMeters: rj.nearest.distanceMeters,
+              },
+            });
           }
         })
         .catch(() => {
@@ -370,11 +398,11 @@ export function RitHudView({
 
   return (
     <div className="min-h-dvh p112-bg p112-text pb-content-safe">
-      {/* Compact Top Bar */}
+      {/* Compact Top Bar — identical to normal app view */}
       <div className="sticky top-0 z-30 p112-surface border-b p112-border px-3 py-2 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={onBack}
+          onClick={livestreamMode ? undefined : onBack}
           className="inline-flex items-center px-3.5 py-2 min-h-[42px] rounded-xl p112-surface-variant p112-text text-sm font-semibold whitespace-nowrap active:scale-[0.97] transition-transform"
         >
           ← Monitor
@@ -384,7 +412,7 @@ export function RitHudView({
         </div>
         <button
           type="button"
-          onClick={() => onToggleFavorite(incident)}
+          onClick={livestreamMode ? undefined : () => onToggleFavorite(incident)}
           aria-label={isFavorite ? 'Verwijder uit favorieten' : 'Voeg toe aan favorieten'}
           className="min-w-[42px] min-h-[42px] rounded-xl p112-surface-variant flex items-center justify-center p112-text active:scale-[0.97] transition-transform"
         >
@@ -432,18 +460,29 @@ export function RitHudView({
               <span>{displayAddress(incident)}</span>
             </p>
 
-            {/* Primary Actions */}
+            {/* Primary Actions — visually identical in livestream, external navigation blocked */}
             <div className="mt-3 pt-3 border-t p112-border flex flex-wrap gap-2">
               {knownAddr && mapsUrl ? (
-                <a
-                  href={mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-w-[140px] min-h-[44px] rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
-                >
-                  <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
-                  Open op Google Maps
-                </a>
+                livestreamMode ? (
+                  <button
+                    type="button"
+                    aria-disabled="true"
+                    className="flex-1 min-w-[140px] min-h-[44px] rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-default"
+                  >
+                    <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                    Open op Google Maps
+                  </button>
+                ) : (
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-w-[140px] min-h-[44px] rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+                  >
+                    <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                    Open op Google Maps
+                  </a>
+                )
               ) : (
                 <button
                   type="button"
@@ -454,17 +493,26 @@ export function RitHudView({
                   Adres onbekend (Google Maps uit)
                 </button>
               )}
-              {safeSourceUrl && (
-                <a
-                  href={safeSourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] px-3.5 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  Bron
-                </a>
-              )}
+              {safeSourceUrl &&
+                (livestreamMode ? (
+                  <span
+                    aria-disabled="true"
+                    className="min-h-[44px] px-3.5 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-default"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    Bron
+                  </span>
+                ) : (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-3.5 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    Bron
+                  </a>
+                ))}
             </div>
           </section>
 
@@ -501,13 +549,16 @@ export function RitHudView({
               {onOpenRiskMap && (
                 <button
                   type="button"
-                  onClick={() =>
-                    onOpenRiskMap({
-                      lat: nearbyRiskSite.lat,
-                      lon: nearbyRiskSite.lon,
-                      siteId: nearbyRiskSite.siteId,
-                      siteName: nearbyRiskSite.name,
-                    })
+                  onClick={
+                    livestreamMode
+                      ? undefined
+                      : () =>
+                          onOpenRiskMap({
+                            lat: nearbyRiskSite.lat,
+                            lon: nearbyRiskSite.lon,
+                            siteId: nearbyRiskSite.siteId,
+                            siteName: nearbyRiskSite.name,
+                          })
                   }
                   className="w-full min-h-[40px] px-3.5 rounded-xl p112-surface-variant border p112-border text-xs font-semibold p112-text hover:opacity-90 active:scale-[0.98] transition-transform"
                 >

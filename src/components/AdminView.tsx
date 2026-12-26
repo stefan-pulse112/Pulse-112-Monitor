@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Send, Trash2 } from 'lucide-react';
+import { Play, Plus, Radio, Route as RouteIcon, Send, ShieldAlert, Trash2 } from 'lucide-react';
 import {
   AdminBroadcast,
   AdminDirectoryEntry,
@@ -13,6 +13,7 @@ import {
 } from '../types/pulse';
 import { PRIMARY_ADMIN_EMAIL } from '../lib/storage';
 import { isSafeHttpsOrEmpty, sanitizeHttpsUrl } from '../lib/urlSafety';
+import { LIVESTREAM_PACE_PRESETS, type LivestreamPace } from './LivestreamHud';
 
 interface AdminViewProps {
   currentEmail: string;
@@ -35,9 +36,18 @@ interface AdminViewProps {
   onRemoveCoAdmin: (id: string) => Promise<void>;
   feedback: BetaFeedback[];
   onDeleteFeedback: (id: string) => Promise<void>;
+  livestreamEnabled: boolean;
+  livestreamFilterMode: 'all' | 'filtered';
+  livestreamPace: LivestreamPace;
+  livestreamQueueCount: number;
+  hasLiveIncidents: boolean;
+  onToggleLivestream: (next: boolean) => void;
+  onChangeLivestreamFilterMode: (mode: 'all' | 'filtered') => void;
+  onChangeLivestreamPace: (pace: LivestreamPace) => void;
+  onTestLivestreamLatest: () => void;
 }
 
-type AdminTab = 'codes' | 'testers' | 'updates' | 'push' | 'beheer';
+type AdminTab = 'codes' | 'testers' | 'updates' | 'push' | 'live' | 'beheer';
 
 export function AdminView({
   currentEmail,
@@ -60,6 +70,15 @@ export function AdminView({
   onRemoveCoAdmin,
   feedback,
   onDeleteFeedback,
+  livestreamEnabled,
+  livestreamFilterMode,
+  livestreamPace,
+  livestreamQueueCount,
+  hasLiveIncidents,
+  onToggleLivestream,
+  onChangeLivestreamFilterMode,
+  onChangeLivestreamPace,
+  onTestLivestreamLatest,
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>('codes');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -209,14 +228,15 @@ export function AdminView({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-3 space-y-4">
-        {/* 5 Tabs */}
-        <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl p112-surface-variant border p112-border">
+        {/* 6 Tabs */}
+        <div className="grid grid-cols-6 gap-1 p-1 rounded-2xl p112-surface-variant border p112-border">
           {(
             [
               { id: 'codes', label: 'Codes' },
               { id: 'testers', label: 'Testers' },
               { id: 'updates', label: 'Updates' },
               { id: 'push', label: 'Push' },
+              { id: 'live', label: 'Live' },
               { id: 'beheer', label: 'Beheer' },
             ] as const
           ).map((t) => (
@@ -224,10 +244,17 @@ export function AdminView({
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`min-h-[40px] px-1 rounded-xl text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
+              className={`min-h-[40px] px-0.5 rounded-xl text-[10px] sm:text-xs font-semibold transition-all whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                 tab === t.id ? 'p112-primary-bg' : 'p112-text-muted'
               }`}
             >
+              {t.id === 'live' && livestreamEnabled && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
+                  style={{ backgroundColor: tab === 'live' ? 'currentColor' : 'var(--p112-prio1)' }}
+                  aria-hidden="true"
+                />
+              )}
               {t.label}
             </button>
           ))}
@@ -710,6 +737,174 @@ export function AdminView({
                   </div>
                 ))
               )}
+            </section>
+          </div>
+        )}
+
+        {/* Tab 5: Livestream-modus */}
+        {tab === 'live' && (
+          <div className="space-y-3">
+            <section
+              className="p112-surface border p112-border rounded-2xl p-4 sm:p-5 space-y-4"
+              style={{
+                borderColor: livestreamEnabled ? 'var(--p112-prio1)' : undefined,
+              }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-2">
+                    <Radio
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: livestreamEnabled ? 'var(--p112-prio1)' : 'var(--p112-text-muted)' }}
+                      aria-hidden="true"
+                    />
+                    <h2 className="text-sm font-bold p112-text">Livestream-modus</h2>
+                    {livestreamEnabled && (
+                      <span
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider text-white"
+                        style={{ backgroundColor: 'var(--p112-prio1)' }}
+                      >
+                        Actief
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs p112-text-muted leading-relaxed">
+                    Speelt automatisch elke nieuwe live P2000-melding volledig af zonder te scrollen of te klikken.
+                    Zodra een melding klaar is, volgt de volgende in de wachtrij of keert het scherm terug naar de Monitor.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={livestreamEnabled}
+                  aria-label="Livestream-modus aan of uit"
+                  onClick={() => onToggleLivestream(!livestreamEnabled)}
+                  className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
+                    livestreamEnabled ? '' : 'p112-surface-variant border p112-border'
+                  }`}
+                  style={livestreamEnabled ? { backgroundColor: 'var(--p112-prio1)' } : undefined}
+                >
+                  <span
+                    className={`block w-6 h-6 rounded-full transition-transform ${
+                      livestreamEnabled
+                        ? 'translate-x-5 bg-white'
+                        : 'translate-x-0 bg-[var(--p112-text-muted)]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Filter scope selector */}
+              <div className="pt-3 border-t p112-border space-y-2">
+                <p className="text-xs font-semibold p112-text">Welke meldingen tonen?</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'Alle live meldingen', sub: 'Volledige landelijke stroom' },
+                      { id: 'filtered', label: 'Alleen actieve filters', sub: 'Volgt jouw Monitor-filters' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeLivestreamFilterMode(opt.id)}
+                      className={`text-left px-3 py-2.5 rounded-xl border transition-all ${
+                        livestreamFilterMode === opt.id
+                          ? 'p112-primary-bg border-transparent'
+                          : 'p112-surface-variant p112-border p112-text'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">{opt.label}</p>
+                      <p
+                        className={`text-[11px] mt-0.5 ${
+                          livestreamFilterMode === opt.id ? 'opacity-85' : 'p112-text-muted'
+                        }`}
+                      >
+                        {opt.sub}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Pace selector */}
+              <div className="pt-3 border-t p112-border space-y-2">
+                <p className="text-xs font-semibold p112-text">Tempo per melding</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['fast', 'normal', 'relaxed'] as const).map((paceKey) => {
+                    const preset = LIVESTREAM_PACE_PRESETS[paceKey];
+                    const active = livestreamPace === paceKey;
+                    return (
+                      <button
+                        key={paceKey}
+                        type="button"
+                        onClick={() => onChangeLivestreamPace(paceKey)}
+                        className={`px-3 py-2 rounded-xl border text-center transition-all ${
+                          active
+                            ? 'p112-primary-bg border-transparent'
+                            : 'p112-surface-variant p112-border p112-text'
+                        }`}
+                      >
+                        <p className="text-xs font-semibold">{preset.label}</p>
+                        <p className={`text-[10px] font-mono-data mt-0.5 ${active ? 'opacity-85' : 'p112-text-muted'}`}>
+                          {preset.sub}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Automated stages preview */}
+              <div className="pt-3 border-t p112-border space-y-2">
+                <p className="text-xs font-semibold p112-text">Automatische volgorde per melding</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="p112-surface-variant border p112-border rounded-xl p-3 space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-bold p112-text">
+                      <RouteIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      1. Melding & Rit-HUD (echte weergave)
+                    </div>
+                    <p className="text-[11px] p112-text-muted">
+                      Opent precies zoals op de Monitor en scrolt vloeiend langs titel, routekaart, P2000-tekst, aftelklok en tijdlijn ({Math.round(LIVESTREAM_PACE_PRESETS[livestreamPace].ritMs / 1000)} sec).
+                    </p>
+                  </div>
+                  <div className="p112-surface-variant border p112-border rounded-xl p-3 space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-bold p112-text">
+                      <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                      2. Risicokaart / REV (echte weergave)
+                    </div>
+                    <p className="text-[11px] p112-text-muted">
+                      Opent de volledige risicokaart op de meldinglocatie inclusief risicobedrijven en aandachtsgebieden ({Math.round(LIVESTREAM_PACE_PRESETS[livestreamPace].revMs / 1000)} sec).
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Manual test trigger with latest real live incident */}
+              <div className="pt-3 border-t p112-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="text-xs p112-text-muted leading-relaxed">
+                  Stoppen kan altijd door de{' '}
+                  <kbd className="px-1.5 py-0.5 rounded border p112-border font-mono-data text-[11px] p112-text">
+                    Esc
+                  </kbd>
+                  -toets <strong className="p112-text">2 seconden</strong> ingedrukt te houden.
+                  {livestreamQueueCount > 0 && (
+                    <span className="ml-1.5 font-semibold p112-text">
+                      ({livestreamQueueCount} in wachtrij)
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={!hasLiveIncidents}
+                  onClick={onTestLivestreamLatest}
+                  className="min-h-[42px] px-4 rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] transition-transform"
+                >
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  Start met laatste echte melding
+                </button>
+              </div>
             </section>
           </div>
         )}

@@ -16,7 +16,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { authFetch } from '../lib/apiFetch';
-import { ensureLeafletZoomGuard, safeRemoveLeafletMap } from '../lib/leafletSafe';
+import {
+  createBaseTileLayer,
+  ensureLeafletZoomGuard,
+  getBaseTileUrl,
+  safeRemoveLeafletMap,
+} from '../lib/leafletSafe';
 
 export interface RiskMapFocus {
   lat: number;
@@ -62,6 +67,8 @@ interface RiskMapViewProps {
   isDark: boolean;
   onBack: () => void;
   initialFocus?: RiskMapFocus | null;
+  livestreamMode?: boolean;
+  livestreamLabel?: string;
 }
 
 const REV_WMS_URL = 'https://rev-portaal.nl/geoserver/wms';
@@ -140,9 +147,16 @@ function getCategoryColor(group: CatGroup, isDark: boolean): string {
   return isDark ? found.darkColor : found.color;
 }
 
-export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) {
+export function RiskMapView({
+  isDark,
+  onBack,
+  initialFocus,
+  livestreamMode = false,
+  livestreamLabel,
+}: RiskMapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const baseTileRef = useRef<L.TileLayer | null>(null);
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
   const wmsRefs = useRef<Record<ZoneKey, L.TileLayer.WMS | null>>({
     gifwolk: null,
@@ -331,15 +345,11 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
     const wmsPane = map.createPane('revWms');
     wmsPane.style.zIndex = '250';
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const osmLayer = createBaseTileLayer(isDark, {
       pane: 'osmBase',
-      className: 'p112-base-tile',
-      maxZoom: 18,
-      maxNativeZoom: 18,
-      keepBuffer: 4,
-      updateWhenZooming: false,
-      attribution: '&copy; OpenStreetMap · Data: REV (rev-portaal.nl)',
+      attributionSuffix: 'Data: REV (rev-portaal.nl)',
     }).addTo(map);
+    baseTileRef.current = osmLayer;
 
     for (const def of WMS_LAYERS) {
       const wms = L.tileLayer.wms(REV_WMS_URL, {
@@ -351,7 +361,7 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
         opacity: DEFAULT_ZONE_OPACITY,
         maxZoom: 18,
         keepBuffer: 3,
-        updateWhenIdle: true,
+        updateWhenIdle: false,
         updateWhenZooming: false,
         attribution: 'REV',
       });
@@ -363,45 +373,63 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
     sitesLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const scheduleLoad = () => {
+    const scheduleLoad = (delayMs = 350) => {
       if (fetchTimerRef.current) window.clearTimeout(fetchTimerRef.current);
       fetchTimerRef.current = window.setTimeout(() => {
         if (mapRef.current === map) {
           void loadSitesInViewport(map);
         }
-      }, 350);
+      }, delayMs);
     };
 
-    const safeInvalidate = () => {
+    const safeInvalidate = (forceRedraw = false) => {
       if (mapRef.current !== map) return;
       try {
-        map.invalidateSize({ animate: false, debounceMoveend: true });
+        map.invalidateSize({ animate: false, pan: false, debounceMoveend: true });
+        if (forceRedraw) {
+          osmLayer.redraw();
+          for (const def of WMS_LAYERS) {
+            const wms = wmsRefs.current[def.key];
+            if (wms && map.hasLayer(wms)) wms.redraw();
+          }
+        }
       } catch {
         // Ignore if unmounted
       }
     };
 
-    map.on('moveend zoomend', scheduleLoad);
+    const onMoveOrZoom = () => scheduleLoad(300);
+    map.on('moveend zoomend', onMoveOrZoom);
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' && containerRef.current
-        ? new ResizeObserver(() => safeInvalidate())
+        ? new ResizeObserver(() => safeInvalidate(false))
         : null;
     if (resizeObserver && containerRef.current) {
       resizeObserver.observe(containerRef.current);
     }
 
-    const resizeTimer = window.setTimeout(() => {
-      safeInvalidate();
-      scheduleLoad();
+    // Staggered settle passes so tiles and markers always fill the frame after view transitions
+    const rafId = window.requestAnimationFrame(() => safeInvalidate(false));
+    const settle1 = window.setTimeout(() => {
+      safeInvalidate(true);
+      if (mapRef.current === map) {
+        void loadSitesInViewport(map);
+      }
     }, 180);
+    const settle2 = window.setTimeout(() => {
+      safeInvalidate(true);
+    }, 650);
 
     return () => {
-      window.clearTimeout(resizeTimer);
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settle1);
+      window.clearTimeout(settle2);
       if (resizeObserver) resizeObserver.disconnect();
       if (fetchTimerRef.current) window.clearTimeout(fetchTimerRef.current);
       if (loadAbortRef.current) loadAbortRef.current.abort();
       mapRef.current = null;
+      baseTileRef.current = null;
       sitesLayerRef.current = null;
       footprintLayerRef.current = null;
       wmsRefs.current = { gifwolk: null, explosie: null, brand: null };
@@ -409,6 +437,13 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Swap basemap seamlessly between light Voyager and native Dark Matter tiles
+  useEffect(() => {
+    const layer = baseTileRef.current;
+    if (!layer) return;
+    layer.setUrl(getBaseTileUrl(isDark));
+  }, [isDark]);
 
   // Toggle WMS visibility cleanly
   useEffect(() => {
@@ -616,11 +651,11 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
 
   return (
     <div className="min-h-dvh p112-bg p112-text pb-content-safe">
-      {/* Compact sticky header */}
+      {/* Compact sticky header — always looks identical to normal app */}
       <header className="sticky top-0 z-30 p112-surface border-b p112-border px-3 py-2 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={onBack}
+          onClick={livestreamMode ? undefined : onBack}
           className="inline-flex items-center px-3 py-1.5 min-h-[38px] rounded-xl p112-surface-variant p112-text text-xs sm:text-sm font-semibold whitespace-nowrap active:scale-[0.97] transition-transform"
         >
           ← Monitor
@@ -630,22 +665,34 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
             Risicokaart / REV
           </h1>
           <p className="text-[10px] p112-text-muted truncate">
-            Gevaarlijke stoffen & aandachtsgebieden
+            {livestreamMode && livestreamLabel
+              ? `Bij melding: ${livestreamLabel}`
+              : 'Gevaarlijke stoffen & aandachtsgebieden'}
           </p>
         </div>
-        <a
-          href="https://www.risicokaart.nl/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="min-h-[38px] px-2.5 rounded-xl p112-surface-variant p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-        >
-          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Risicokaart.nl</span>
-        </a>
+        {livestreamMode ? (
+          <span
+            aria-hidden="true"
+            className="min-h-[38px] px-2.5 rounded-xl p112-surface-variant p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Risicokaart.nl</span>
+          </span>
+        ) : (
+          <a
+            href="https://www.risicokaart.nl/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[38px] px-2.5 rounded-xl p112-surface-variant p112-text text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Risicokaart.nl</span>
+          </a>
+        )}
       </header>
 
       <div className="max-w-7xl mx-auto px-3 sm:px-4 pt-3 space-y-2.5">
-        {/* Streamlined Search + Regio's */}
+        {/* Streamlined Search + Regio's (always visible so viewers see the real app) */}
         <div className="flex items-center gap-2">
           <form onSubmit={handleSearch} className="flex-1 min-w-0 flex items-center gap-1.5">
             <div className="relative flex-1 min-w-0">
@@ -1028,26 +1075,47 @@ export function RiskMapView({ isDark, onBack, initialFocus }: RiskMapViewProps) 
                     </div>
                   )}
 
-                  {/* Actions */}
+                  {/* Actions — visually identical in livestream, external navigation disabled */}
                   <div className="flex gap-2 mt-3">
-                    <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${selectedSite.lat},${selectedSite.lon}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex-1 min-h-[38px] px-3 rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                    >
-                      <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
-                      Route in Maps
-                    </a>
-                    <a
-                      href="https://www.risicokaart.nl/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      REV
-                    </a>
+                    {livestreamMode ? (
+                      <button
+                        type="button"
+                        aria-disabled="true"
+                        className="flex-1 min-h-[38px] px-3 rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-default"
+                      >
+                        <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                        Route in Maps
+                      </button>
+                    ) : (
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${selectedSite.lat},${selectedSite.lon}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-h-[38px] px-3 rounded-xl p112-primary-bg text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                        Route in Maps
+                      </a>
+                    )}
+                    {livestreamMode ? (
+                      <span
+                        aria-disabled="true"
+                        className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-default"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        REV
+                      </span>
+                    ) : (
+                      <a
+                        href="https://www.risicokaart.nl/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] px-3 rounded-xl p112-surface-variant p112-text text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        REV
+                      </a>
+                    )}
                   </div>
                 </div>
 
