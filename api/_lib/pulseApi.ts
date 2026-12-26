@@ -1,69 +1,16 @@
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'crypto';
-import { isAllowedUpstreamUrl, sanitizeHttpUrlServer } from './auth.js';
+import type { ApiRequest, ApiResponse } from './http.js';
+import {
+  getQueryParam,
+  handleMethodNotAllowed,
+  isAllowedUpstreamUrl,
+  sanitizeHttpUrlServer,
+  sendJson,
+} from './http.js';
 
-// Minimal cross-runtime HTTP interfaces compatible with Vercel Node Serverless Functions
-// without adding extra @vercel/node dependencies.
-export interface ApiRequest {
-  method?: string;
-  url?: string;
-  headers?: Record<string, string | string[] | undefined>;
-  query?: Record<string, string | string[] | undefined>;
-}
-
-export interface ApiResponse {
-  statusCode: number;
-  setHeader(name: string, value: string): unknown;
-  end(chunk?: string): unknown;
-  status?: (code: number) => ApiResponse;
-  json?: (body: unknown) => unknown;
-}
-
-export function getQueryParam(req: ApiRequest, key: string): string {
-  const fromObj = req.query?.[key];
-  if (typeof fromObj === 'string') return fromObj;
-  if (Array.isArray(fromObj) && typeof fromObj[0] === 'string') return fromObj[0];
-  if (req.url) {
-    try {
-      const parsed = new URL(req.url, 'http://localhost');
-      return parsed.searchParams.get(key) ?? '';
-    } catch {
-      return '';
-    }
-  }
-  return '';
-}
-
-export function sendJson(
-  res: ApiResponse,
-  statusCode: number,
-  body: unknown,
-  cacheControl?: string
-): void {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  if (cacheControl) {
-    res.setHeader('Cache-Control', cacheControl);
-  }
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (typeof res.status === 'function' && typeof res.json === 'function') {
-    const nextRes = res.status(statusCode);
-    if (typeof nextRes.json === 'function') {
-      nextRes.json(body);
-      return;
-    }
-  }
-  res.statusCode = statusCode;
-  res.end(JSON.stringify(body));
-}
-
-export function handleMethodNotAllowed(req: ApiRequest, res: ApiResponse): boolean {
-  if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
-    res.setHeader('Allow', 'GET, HEAD');
-    sendJson(res, 405, { error: 'Alleen GET-verzoeken zijn toegestaan.' });
-    return true;
-  }
-  return false;
-}
+export type { ApiRequest, ApiResponse };
+export { getQueryParam, handleMethodNotAllowed, sendJson };
 
 // Strict allowlist of Dutch P2000 feeds (prevents SSRF)
 export const ALLOWED_FEEDS: Record<

@@ -1,4 +1,4 @@
-import { isAllowedUpstreamUrl } from './auth.js';
+import { isAllowedUpstreamUrl } from './http.js';
 
 const REV_WFS_BASE = 'https://rev-portaal.nl/geoserver/wfs';
 const USER_AGENT = 'Pulse112Monitor/1.5 (+https://pulse-112-monitor.vercel.app)';
